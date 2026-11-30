@@ -17,6 +17,17 @@ export function rateOf(part: number, whole: number): number | null {
   return whole > 0 ? round1((part / whole) * 100) : null;
 }
 
+/**
+ * The absence rate beside an attendance rate: what is left of 100.
+ *
+ * Taken from the rounded attendance rate rather than rounded on its own, so
+ * the two always add up to exactly 100 — 15 of 16 would otherwise read 93.8%
+ * present and 6.3% absent.
+ */
+export function absenceRateOf(attendanceRate: number | null): number | null {
+  return attendanceRate === null ? null : round1(100 - attendanceRate);
+}
+
 /** What a row needs to be turned into rates. */
 export interface RateInputs {
   workingDays: number;
@@ -31,12 +42,14 @@ export function trackedDays(row: Partial<RateInputs>): number {
   return Math.max(0, (row.daysPresent ?? 0) - (row.daysLatenessNotTracked ?? 0));
 }
 
-/** attendanceRate and punctualityRate for one teacher. */
+/** attendanceRate, absenceRate and punctualityRate for one teacher. */
 export function rowRates(row: Partial<RateInputs>) {
   const workingDays = row.workingDays ?? 0;
   const tracked = trackedDays(row);
+  const attendanceRate = rateOf(workingDays - (row.daysAbsent ?? 0), workingDays);
   return {
-    attendanceRate: rateOf(workingDays - (row.daysAbsent ?? 0), workingDays),
+    attendanceRate,
+    absenceRate: absenceRateOf(attendanceRate),
     punctualityRate: rateOf(tracked - (row.daysLate ?? 0), tracked),
   };
 }
@@ -59,8 +72,10 @@ export function pooledRates(rows: Partial<RateInputs>[]) {
     tracked += t;
     onTime += t - (row.daysLate ?? 0);
   }
+  const attendanceRate = rateOf(attended, expected);
   return {
-    attendanceRate: rateOf(attended, expected),
+    attendanceRate,
+    absenceRate: absenceRateOf(attendanceRate),
     punctualityRate: rateOf(onTime, tracked),
   };
 }
@@ -134,6 +149,8 @@ export interface DailyEntry {
   absent: number;
   absentExcused: number;
   attendanceRate: number | null;
+  /** Filled in for the response; byWeekday does not read it. */
+  absenceRate?: number | null;
   punctualityRate: number | null;
   /** Kept for byWeekday; not returned. */
   latenessNotTracked?: number;
@@ -158,10 +175,12 @@ export function byWeekday(daily: DailyEntry[]) {
   }
   return WEEKDAY_NAMES.filter((name) => acc.has(name)).map((weekday) => {
     const a = acc.get(weekday)!;
+    const attendanceRate = rateOf(a.present, a.expected);
     return {
       weekday,
       days: a.days,
-      attendanceRate: rateOf(a.present, a.expected),
+      attendanceRate,
+      absenceRate: absenceRateOf(attendanceRate),
       punctualityRate: rateOf(a.onTime, a.tracked),
     };
   });

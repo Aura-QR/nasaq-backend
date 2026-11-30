@@ -26,7 +26,7 @@ import { TeacherAttendanceService } from './teacher-attendance.service';
 import { TeacherAbsenceExcuseService } from './teacher-absence-excuse.service';
 import { TeacherAbsenceSweepService } from './teacher-absence-sweep.service';
 import { TeacherAttendanceController } from './teacher-attendance.controller';
-import { byWeekday, pooledRates, rateOf, rowRates } from './attendance-rates.util';
+import { absenceRateOf, byWeekday, pooledRates, rateOf, rowRates } from './attendance-rates.util';
 
 /**
  * Teacher attendance as percentages: per teacher, school-wide, per day, the
@@ -44,19 +44,32 @@ describe('attendance rates: pure arithmetic', () => {
     expect(rateOf(0, 0)).toBeNull();
   });
 
+  it('absence is what is left of 100, so the two always add up', () => {
+    // 15 of 16: rounded on its own the absence would read 6.3 beside 93.8.
+    expect(absenceRateOf(rateOf(15, 16))).toBe(6.2);
+    expect(absenceRateOf(100)).toBe(0);
+    expect(absenceRateOf(null)).toBeNull();
+    for (let whole = 1; whole <= 40; whole++) {
+      for (let part = 0; part <= whole; part++) {
+        const a = rateOf(part, whole)!;
+        expect(Math.round((a + absenceRateOf(a)!) * 10)).toBe(1000);
+      }
+    }
+  });
+
   it('pools, not averages', () => {
     const rows = [
       { workingDays: 20, daysAbsent: 2, daysPresent: 18, daysLate: 3, daysLatenessNotTracked: 0 },
       { workingDays: 20, daysAbsent: 0, daysPresent: 20, daysLate: 0, daysLatenessNotTracked: 0 },
       { workingDays: 12, daysAbsent: 3, daysPresent: 9, daysLate: 1, daysLatenessNotTracked: 0 },
     ];
-    expect(pooledRates(rows)).toEqual({ attendanceRate: 90.4, punctualityRate: 91.5 });
+    expect(pooledRates(rows)).toEqual({ attendanceRate: 90.4, absenceRate: 9.6, punctualityRate: 91.5 });
   });
 
   it('a teacher with no tracked day has no punctuality, not 100', () => {
     expect(
       rowRates({ workingDays: 5, daysAbsent: 0, daysPresent: 5, daysLate: 0, daysLatenessNotTracked: 5 }),
-    ).toEqual({ attendanceRate: 100, punctualityRate: null });
+    ).toEqual({ attendanceRate: 100, absenceRate: 0, punctualityRate: null });
   });
 
   it('byWeekday lists only weekdays that appear, Sunday first', () => {
@@ -66,7 +79,7 @@ describe('attendance rates: pure arithmetic', () => {
       { date: '2026-09-10', expected: 10, present: 9, late: 0, absent: 1, absentExcused: 0, attendanceRate: 90, punctualityRate: 100 },
     ]);
     expect(out.map((d) => d.weekday)).toEqual(['sunday', 'thursday']);
-    expect(out[1]).toEqual({ weekday: 'thursday', days: 2, attendanceRate: 85, punctualityRate: 100 });
+    expect(out[1]).toEqual({ weekday: 'thursday', days: 2, attendanceRate: 85, absenceRate: 15, punctualityRate: 100 });
   });
 });
 
@@ -333,18 +346,19 @@ describe('attendance rates: from the database', () => {
     expect(res.workingDays).toBe(20);
     expect(rowOf(res, noura)).toMatchObject({
       workingDays: 20, daysAbsent: 2, daysAbsentExcused: 1, daysAbsentUnexcused: 1,
-      attendanceRate: 90, punctualityRate: 83.3, overLimit: false,
+      attendanceRate: 90, absenceRate: 10, punctualityRate: 83.3, overLimit: false,
     });
     expect(rowOf(res, sara)).toMatchObject({
       workingDays: 20, daysAbsent: 0, attendanceRate: 100, punctualityRate: 100, overLimit: false,
     });
     // Measured against her own 12 days; the day-off Thursday does not cover one.
     expect(rowOf(res, haya)).toMatchObject({
-      workingDays: 12, daysAbsent: 3, daysAbsentUnexcused: 3, attendanceRate: 75, overLimit: true,
+      workingDays: 12, daysAbsent: 3, daysAbsentUnexcused: 3, attendanceRate: 75, absenceRate: 25, overLimit: true,
     });
 
     expect(res.overview).toMatchObject({
       attendanceRate: 90.4,
+      absenceRate: 9.6,
       totalAbsentDays: 5,
       totalAbsentExcused: 1,
       totalAbsentUnexcused: 4,
@@ -645,7 +659,8 @@ describe('attendance rates: from the database', () => {
         {
           date: '2026-10-04', expected: snap.expected, present: snap.present, late: snap.late,
           absent: snap.absent, absentExcused: snap.absentExcused,
-          attendanceRate: snap.attendanceRate, punctualityRate: snap.punctualityRate,
+          attendanceRate: snap.attendanceRate, absenceRate: absenceRateOf(snap.attendanceRate),
+          punctualityRate: snap.punctualityRate,
         },
       ]);
     });
@@ -668,7 +683,7 @@ describe('attendance rates: from the database', () => {
 
     // The 17th: Noura away, Haya does not work Thursdays.
     expect(daily.find((x: any) => x.date === '2026-09-17')).toMatchObject({
-      expected: 2, present: 1, absent: 1, absentExcused: 0, attendanceRate: 50,
+      expected: 2, present: 1, absent: 1, absentExcused: 0, attendanceRate: 50, absenceRate: 50,
     });
     expect(daily.find((x: any) => x.date === '2026-09-10')).toMatchObject({ absent: 1, absentExcused: 1 });
     // Day-off check-in (Haya, Thursday the 3rd) is not counted.

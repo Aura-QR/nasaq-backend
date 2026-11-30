@@ -25,6 +25,7 @@ import {
   worksOn,
 } from './teacher-presence.util';
 import {
+  absenceRateOf,
   byWeekday,
   closedDay,
   DailyEntry,
@@ -1364,6 +1365,7 @@ export class TeacherAttendanceService {
           absent: 0,
           absentExcused: 0,
           attendanceRate: null,
+          absenceRate: null,
           punctualityRate: null,
         },
       ]),
@@ -1444,14 +1446,18 @@ export class TeacherAttendanceService {
       String(a.teacherName ?? '').localeCompare(String(b.teacherName ?? ''), 'ar'),
     );
 
-    const dailyList = [...daily.values()].map((day) => ({
-      ...day,
-      attendanceRate: rateOf(day.present, day.expected),
-      punctualityRate: rateOf(
-        day.present - day.late - day.latenessNotTracked,
-        day.present - day.latenessNotTracked,
-      ),
-    }));
+    const dailyList = [...daily.values()].map((day) => {
+      const attendanceRate = rateOf(day.present, day.expected);
+      return {
+        ...day,
+        attendanceRate,
+        absenceRate: absenceRateOf(attendanceRate),
+        punctualityRate: rateOf(
+          day.present - day.late - day.latenessNotTracked,
+          day.present - day.latenessNotTracked,
+        ),
+      };
+    });
     const sum = (key: string) => counted.reduce((n, r) => n + (r[key] ?? 0), 0);
     const overLimitRows =
       limit === null
