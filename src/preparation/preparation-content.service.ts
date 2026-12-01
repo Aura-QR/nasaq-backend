@@ -218,6 +218,9 @@ export class PreparationContentService {
     user: any,
   ) {
     const prep = await this.owned(id, user);
+    // New homework only: `submit()` re-validates old rows, some of which have no text.
+    if (dto.type === 'homework' && !dto.examId && !dto.projectId && !dto.description?.trim())
+      throw new BadRequestException('نص الواجب مطلوب');
     await this.validateResource(dto, prep);
     if (!(await this.invalidate(id)))
       throw new NotFoundException('التحضير غير موجود');

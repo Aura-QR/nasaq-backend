@@ -293,7 +293,7 @@ describe('Structured preparation integration', () => {
     await asA(() =>
       content.createResource(
         String(result.data._id),
-        { type: 'homework', title: 'واجب' },
+        { type: 'homework', title: 'واجب', description: 'حل التمارين' },
         users.teacher,
       ),
     );
@@ -703,6 +703,7 @@ describe('Structured preparation integration', () => {
       {
         type: 'homework',
         title: 'x',
+        description: 'نص',
         startAt: '2026-09-08',
         dueAt: '2026-09-01',
       },

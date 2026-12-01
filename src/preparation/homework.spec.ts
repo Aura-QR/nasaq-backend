@@ -2,6 +2,7 @@ import mongoose, { Model, Types } from 'mongoose';
 import { nextLessonDate, dayKey } from './homework-due';
 import { HomeworkService } from './homework.service';
 import { LessonContentService } from './lesson-content.service';
+import { PreparationContentService } from './preparation-content.service';
 import { Preparation, PreparationSchema } from './schemas/preparation.schema';
 import { PreparationResource, PreparationResourceSchema } from './schemas/preparation-resource.schema';
 import { Lecture, LectureSchema } from '../lectures/schemas/lecture.schema';
@@ -154,5 +155,61 @@ describe('HomeworkService', () => {
     } finally {
       global.fetch = originalFetch;
     }
+  });
+
+  describe('adding a resource by hand', () => {
+    const teacher = { role: 'TEACHER', userId: String(teacherId) };
+    const unitId = new Types.ObjectId();
+    let content: PreparationContentService;
+
+    beforeEach(() => {
+      // Just enough curriculum and library for submit() to accept a complete preparation.
+      const lessons = { findById: async () => ({ unitId }), updateOne: async () => ({}) };
+      const units = { findById: async () => ({ _id: unitId, subjectId }) };
+      const library = { find: async () => [{ subjectOfferingId: null }] };
+      content = new PreparationContentService(
+        preparations, resources, lessons as any, units as any, offerings, library as any,
+        {} as any, {} as any, {} as any, {} as any, service,
+      );
+    });
+
+    const draft = () => prepOn(sunday, { reviewStatus: 'draft' });
+
+    it('refuses homework with a title and no text', async () => {
+      const prep = await draft();
+      for (const description of [undefined, '', '   ']) {
+        await expect(asTenant(() => content.createResource(String(prep._id), {
+          type: 'homework', title: 'dg', description,
+        }, teacher))).rejects.toMatchObject({ status: 400, message: 'نص الواجب مطلوب' });
+      }
+      expect(await asTenant(() => resources.countDocuments({ preparationId: prep._id }))).toBe(0);
+    });
+
+    it('creates homework with its text, due at the next lesson as before', async () => {
+      const prep = await draft();
+      const saved: any = await asTenant(() => content.createResource(String(prep._id), {
+        type: 'homework', title: 'حل تمارين ص ٤٥', description: 'التمرين ١ و٢',
+      }, teacher));
+      expect(saved).toMatchObject({ type: 'homework', description: 'التمرين ١ و٢' });
+      expect(dayKey(saved.dueAt)).toBe('2026-11-10');
+    });
+
+    it('still creates enrichment and activity without text', async () => {
+      const prep = await draft();
+      for (const type of ['enrichment', 'activity']) {
+        const saved: any = await asTenant(() => content.createResource(String(prep._id), { type, title: 'بلا نص' }, teacher));
+        expect(saved).toMatchObject({ type, description: '' });
+      }
+    });
+
+    it('still submits an old preparation whose homework has no text', async () => {
+      const prep = await prepOn(sunday, {
+        reviewStatus: 'needs_revision', lessonId: new Types.ObjectId(),
+        objectives: ['هدف'], digitalContentIds: [new Types.ObjectId()],
+      });
+      await asTenant(() => resources.create({ schoolId, preparationId: prep._id, type: 'homework', title: 'dg', description: '' }));
+      const result: any = await asTenant(() => content.submit(String(prep._id), teacher));
+      expect(result.data.reviewStatus).toBe('pending');
+    });
   });
 });
