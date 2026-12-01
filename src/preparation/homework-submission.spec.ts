@@ -12,6 +12,8 @@ import { Teacher, TeacherSchema } from '../teachers/schemas/teacher.schema';
 import { Student, StudentSchema } from '../students/schemas/student.schema';
 import { Enrollment, EnrollmentSchema } from '../enrollments/schemas/enrollment.schema';
 import { Class, ClassSchema } from '../classes/schemas/class.schema';
+import { Notification, NotificationSchema } from '../notifications/schemas/notification.schema';
+import { NotificationsService } from '../notifications/notifications.service';
 import { tenantLocalStorage } from '../tenancy/tenant-storage';
 
 const URI = 'mongodb://localhost:27017/nasaq-homework-submission-test';
@@ -38,6 +40,8 @@ describe('HomeworkSubmissionService', () => {
   const teacher = { role: 'TEACHER', userId: String(teacherId) };
 
   let service: HomeworkSubmissionService;
+  let build: (notifications: any) => HomeworkSubmissionService;
+  let notifications: NotificationsService;
   let notified: any[];
   let homeworkId: string;
   let secondHomeworkId: string;
@@ -53,12 +57,19 @@ describe('HomeworkSubmissionService', () => {
       model(SubjectOffering.name, SubjectOfferingSchema), model(Teacher.name, TeacherSchema),
     );
     notified = [];
-    service = new HomeworkSubmissionService(
+    build = (n: any) => new HomeworkSubmissionService(
       model(HomeworkSubmission.name, HomeworkSubmissionSchema), resources, preparations,
       model(Student.name, StudentSchema), model(Enrollment.name, EnrollmentSchema), lectures,
-      model(Class.name, ClassSchema), homework,
-      { notify: async (n: any) => { notified.push(n); } } as any,
+      model(Class.name, ClassSchema), homework, n,
     );
+    // The real service, so unread notices are real rows; only the push is stubbed.
+    notifications = new NotificationsService(
+      model<Notification>(Notification.name, NotificationSchema),
+      { sendToUser: async () => undefined } as any,
+    );
+    const write = notifications.notify.bind(notifications);
+    notifications.notify = async (n: any) => { notified.push(n); await write(n); };
+    service = build(notifications);
   });
 
   afterAll(async () => {
@@ -136,8 +147,9 @@ describe('HomeworkSubmissionService', () => {
     await asTenant(() => service.submit(student(noura), homeworkId, [photo('first')]));
     await expect(asTenant(() => service.review(teacher, homeworkId, String(noura), 'returned', ''))).rejects.toThrow('سبب الإعادة');
     await asTenant(() => service.review(teacher, homeworkId, String(noura), 'returned', 'السؤال الثالث ناقص'));
-    expect(notified[0]).toMatchObject({ type: 'homework_reviewed', title: 'أُعيد إليك الواجب' });
-    expect(notified[0].body).toContain('السؤال الثالث ناقص');
+    const reviewed = notified.filter((n) => n.type === 'homework_reviewed');
+    expect(reviewed[0]).toMatchObject({ title: 'أُعيد إليك الواجب', recipientId: String(noura) });
+    expect(reviewed[0].body).toContain('السؤال الثالث ناقص');
 
     const again: any = await asTenant(() => service.submit(student(noura), homeworkId, [photo('second')]));
     expect(again.data.status).toBe('submitted');
@@ -161,5 +173,78 @@ describe('HomeworkSubmissionService', () => {
     await asTenant(() => service.withdraw(student(noura), homeworkId));
     expect(fs.existsSync(file)).toBe(false);
     expect((await asTenant(() => service.mineFor(String(noura), [homeworkId]))).size).toBe(0);
+  });
+  describe('telling the teacher a student handed in', () => {
+    const toTeacher = () => notified.filter((n) => n.type === 'homework_submitted');
+
+    it('a first hand-in sends the teacher one notice naming the student and the class', async () => {
+      await asTenant(() => service.submit(student(noura), homeworkId, [photo('first')]));
+      expect(toTeacher()).toHaveLength(1);
+      expect(toTeacher()[0]).toMatchObject({
+        recipientId: String(teacherId),
+        title: 'تسليم واجب جديد',
+        data: { resourceId: homeworkId },
+      });
+      expect(toTeacher()[0].body).toContain('نورة');
+      expect(toTeacher()[0].body).toContain('خامس/بنات');
+      expect(toTeacher()[0].body).toContain('واجب منزلي: عائلتي');
+    });
+
+    it('replacing a hand-in still waiting for the teacher sends nothing more', async () => {
+      await asTenant(() => service.submit(student(noura), homeworkId, [photo('first')]));
+      await asTenant(async () => {
+        const row: any = await mongoose.model(Notification.name).findOne({ type: 'homework_submitted' });
+        await notifications.markRead(String(row._id), String(teacherId));
+      });
+      await asTenant(() => service.submit(student(noura), homeworkId, [photo('replaced')]));
+      expect(toTeacher()).toHaveLength(1);
+    });
+
+    it('a hand-in after the teacher returned it says it was handed in again', async () => {
+      await asTenant(() => service.submit(student(noura), homeworkId, [photo('first')]));
+      await asTenant(() => notifications.markAllRead(String(teacherId)));
+      await asTenant(() => service.review(teacher, homeworkId, String(noura), 'returned', 'ناقص'));
+      await asTenant(() => service.submit(student(noura), homeworkId, [photo('second')]));
+      expect(toTeacher()).toHaveLength(2);
+      expect(toTeacher()[1]).toMatchObject({ title: 'أُعيد تسليم واجب', data: { resourceId: homeworkId } });
+    });
+
+    it('holds further hand-ins while the notice is unread, and tells again once it is read', async () => {
+      const hind = new Types.ObjectId();
+      await mongoose.connection.collection('students').insertOne(
+        { _id: hind, schoolId, name: 'هند', email: 'hind@t.test', classId, isActive: true } as any,
+      );
+      await asTenant(() => service.submit(student(noura), homeworkId, [photo('noura')]));
+      await asTenant(() => service.submit(student(reem), homeworkId, [photo('reem')]));
+      expect(toTeacher()).toHaveLength(1);
+
+      // Another homework is a separate notice.
+      await asTenant(() => service.submit(student(reem), secondHomeworkId, [photo('reem-2')]));
+      expect(toTeacher()).toHaveLength(2);
+
+      await asTenant(async () => {
+        const row: any = await mongoose.model(Notification.name).findOne({ 'data.resourceId': homeworkId });
+        await notifications.markRead(String(row._id), String(teacherId));
+      });
+      await asTenant(() => service.submit(student(hind), homeworkId, [photo('hind')]));
+      expect(toTeacher()).toHaveLength(3);
+      expect(toTeacher()[2].body).toContain('هند');
+    });
+
+    it('a notice that fails does not fail the hand-in', async () => {
+      const failing = build({
+        hasUnread: async () => { throw new Error('db down'); },
+        notify: async () => { throw new Error('push down'); },
+      });
+      const r: any = await asTenant(() => failing.submit(student(noura), homeworkId, [photo('first')]));
+      expect(r.data.status).toBe('submitted');
+      expect(r.message).toBe('تم تسليم الواجب');
+    });
+
+    it('sends nothing when the lesson has no author', async () => {
+      await mongoose.connection.collection('preparations').updateMany({}, { $unset: { submittedBy: '' } });
+      await asTenant(() => service.submit(student(noura), homeworkId, [photo('first')]));
+      expect(toTeacher()).toHaveLength(0);
+    });
   });
 });

@@ -59,6 +59,26 @@ export class NotificationsService {
     });
   }
 
+  /**
+   * Whether the recipient still has an unread notice of this type about the
+   * same thing — `data` is matched key by key against the notice's `data`.
+   * Lets a caller that fires often (thirty hand-ins in an evening) send one
+   * notice and hold the rest until it is read.
+   */
+  async hasUnread(
+    recipientId: any,
+    type: NotificationType,
+    data: Record<string, string> = {},
+  ): Promise<boolean> {
+    const query: Record<string, any> = {
+      recipientId: new mongoose.Types.ObjectId(String(recipientId)),
+      type,
+      read: false,
+    };
+    for (const [key, value] of Object.entries(data)) query[`data.${key}`] = value;
+    return !!(await this.notificationModel.exists(query).exec());
+  }
+
   async list(
     userId: string,
     filters: { unreadOnly?: boolean; limit?: number } = {},

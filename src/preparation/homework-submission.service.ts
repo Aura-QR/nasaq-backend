@@ -196,7 +196,50 @@ export class HomeworkSubmissionService {
       { upsert: true, new: true, setDefaultsOnInsert: true },
     ).lean();
     this.removeFiles(previous);
+    // A replacement of a hand-in the teacher has not looked at yet is already
+    // waiting for them; only a first hand-in, or one after a return, is news.
+    if (!existing || existing.status === 'returned') {
+      await this.notifyTeacher(user, resource, prep, classId, !existing);
+    }
     return { message: existing ? 'تم تحديث تسليم الواجب' : 'تم تسليم الواجب', data: view(row) };
+  }
+
+  /**
+   * Tells the teacher who set the homework that a student handed it in.
+   *
+   * One unread notice per homework: a class of thirty must not make thirty
+   * pushes in an evening. Once the teacher reads it, the next hand-in tells
+   * them again. Never throws — a notice must not fail the hand-in.
+   */
+  private async notifyTeacher(user: any, resource: any, prep: any, classId: string, first: boolean) {
+    if (!this.notifications || !prep.submittedBy) return;
+    try {
+      const recipientId = id(prep.submittedBy);
+      const resourceId = id(resource);
+      let waiting = false;
+      try {
+        waiting = await this.notifications.hasUnread(recipientId, 'homework_submitted', { resourceId });
+      } catch {
+        waiting = false; // Could not tell: better a second notice than none.
+      }
+      if (waiting) return;
+
+      const [studentRow, classRow] = await Promise.all([
+        this.students.findById(user.userId).select('name').lean(),
+        this.classes.findById(classId).select('name').lean(),
+      ]);
+      const studentName = (studentRow as any)?.name ?? '';
+      const className = (classRow as any)?.name ?? '';
+      await this.notifications.notify({
+        recipientId,
+        type: 'homework_submitted',
+        title: first ? 'تسليم واجب جديد' : 'أُعيد تسليم واجب',
+        body: `سلّم ${studentName} واجب «${resource.title || prep.lessonTitle}» (${className}).`,
+        data: { resourceId },
+      });
+    } catch {
+      /* the hand-in is saved; the notice is not worth failing it for */
+    }
   }
 
   /** Take a submission back before the teacher has looked at it. */
