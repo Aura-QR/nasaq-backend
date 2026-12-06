@@ -1274,6 +1274,198 @@ describe('DutyService', () => {
     });
   });
 
+  describe('how much each substitute already carries', () => {
+    const day = (d: string) => new Date(`${d}T00:00:00.000Z`);
+
+    const offeringOf = async (subjectName: string) => {
+      const subject = await models[Subject.name].collection.findOne({ subjectName });
+      return (await models[SubjectOffering.name].collection.findOne({ subjectId: subject._id }))._id;
+    };
+
+    const lecture = async (
+      teacherId: any, dayOfWeek: string, slot: number,
+      extra: any = {},
+    ) =>
+      mk(models[Lecture.name], {
+        classId: classB, subjectOfferingId: await offeringOf('الرياضيات'),
+        termId, teacherId, dayOfWeek, slot, preparation: [], schoolId, ...extra,
+      });
+
+    /** A cover written straight to the collection, on any date. */
+    const pastCover = (date: string, lectureId: any, substituteId: any, type = 'Teacher') =>
+      mk(models[Substitution.name], {
+        date: day(date), lectureId, substituteTeacherId: substituteId,
+        substituteType: type, substituteRole: type === 'Admin' ? 'MANAGER' : 'TEACHER',
+        reason: 'absent', schoolId,
+      });
+
+    const assignOn = (date: string, lectureId: any, substituteId: any) =>
+      asTenant(() =>
+        service.createSubstitution(
+          { date, lectureId: String(lectureId), substituteTeacherId: String(substituteId) },
+          OWNER,
+        ),
+      );
+
+    const checkInOn = async (date: string, ...absentIds: any[]) => {
+      const absent = absentIds.map(String);
+      const teachers = await models[Teacher.name].collection.find({}).toArray();
+      for (const teacher of teachers) {
+        if (absent.includes(String(teacher._id))) continue;
+        await mk(models[TeacherAttendance.name], {
+          teacherId: teacher._id, date: day(date),
+          checkInAt: new Date(`${date}T07:00:00.000Z`),
+          method: 'manual', schoolId, isWorkingDay: true,
+        });
+      }
+    };
+
+    const suggestionsFor = (board: any, lectureId: any) =>
+      board.uncovered.find((u: any) => u.lectureId === String(lectureId)).suggestions;
+
+    const of = (suggestions: any[], id: any) =>
+      suggestions.find((s: any) => s.teacherId === String(id));
+
+    it('counts her own periods today and her weekly load, this term only', async () => {
+      // سارة: 4 lectures on Sunday (slots 3–6), 4 on each other school day.
+      for (const slot of [3, 4, 5, 6]) await lecture(freeTeacher, 'sunday', slot);
+      for (const weekday of ['monday', 'tuesday', 'wednesday', 'thursday']) {
+        for (const slot of [1, 2, 3, 4]) await lecture(freeTeacher, weekday, slot);
+      }
+      // Last term's timetable is not her load now.
+      await lecture(freeTeacher, 'sunday', 7, { termId: new Types.ObjectId() });
+      await checkInAllExcept(arabicTeacher);
+
+      const sara = of(suggestionsFor(await coverage(), L1), freeTeacher);
+
+      expect(sara.load).toMatchObject({ periodsToday: 4, weeklyPeriods: 20 });
+      // Everything that was there before is still there.
+      expect(sara).toMatchObject({
+        name: 'أ. سارة', specialization: 'علوم', sameSubject: false,
+        type: 'Teacher', role: 'TEACHER',
+      });
+    });
+
+    it('counts covers today, this week (Sunday to Saturday) and this term', async () => {
+      const WED = '2026-11-18';
+      const W1 = await lecture(arabicTeacher, 'wednesday', 1);
+      const W2 = await lecture(arabicTeacher, 'wednesday', 2);
+      const otherTerm = await lecture(mathsTeacher, 'sunday', 3, { termId: new Types.ObjectId() });
+      await checkInOn(WED, arabicTeacher);
+
+      await assignOn(WED, W1, freeTeacher);                 // today
+      await pastCover('2026-11-16', L1, freeTeacher);       // Monday, this week
+      await pastCover('2026-11-11', L2, freeTeacher);       // last week
+      await pastCover('2026-11-16', otherTerm, freeTeacher); // another term's lecture
+
+      const board: any = await coverageOn(WED);
+      const sara = of(suggestionsFor(board, W2), freeTeacher);
+
+      expect(sara.load).toMatchObject({
+        coversToday: 1, coversThisWeek: 2, coversThisTerm: 3,
+      });
+    });
+
+    it('says whether she is busy in the slots either side', async () => {
+      const S3 = await lecture(arabicTeacher, 'sunday', 3, { classId: classA });
+      await lecture(mathsTeacher, 'sunday', 2);
+      await lecture(mathsTeacher, 'sunday', 4);
+      await checkInAllExcept(arabicTeacher);
+      await assignOn(DATE, L2, freeTeacher);   // سارة covers slot 2
+
+      const suggestions = suggestionsFor(await coverage(), S3);
+
+      expect(of(suggestions, mathsTeacher).load).toMatchObject({ busyBefore: true, busyAfter: true });
+      expect(of(suggestions, freeTeacher).load).toMatchObject({ busyBefore: true, busyAfter: false });
+      expect(of(suggestions, arabicSpecialist).load).toMatchObject({ busyBefore: false, busyAfter: false });
+    });
+
+    it('puts the least-loaded specialist first, still ahead of any non-specialist', async () => {
+      // Alphabetically ابتسام comes before منى; her two covers this week put
+      // her behind.
+      const ibtisam = await mk(models[Teacher.name], {
+        name: 'أ. ابتسام', email: 'ibtisam@x.com', specialization: 'اللغة العربية',
+        isActive: true, schoolId,
+      });
+      await pastCover('2026-11-16', L2, ibtisam);
+      await pastCover('2026-11-17', L3, ibtisam);
+      await checkInAllExcept(arabicTeacher);
+
+      const names = suggestionsFor(await coverage(), L1).map((s: any) => s.name);
+
+      expect(names.slice(0, 3)).toEqual(['أ. منى', 'أ. ابتسام', 'أ. سارة']);
+    });
+
+    it('breaks a tie on covers by the fewer periods she teaches today', async () => {
+      await lecture(arabicSpecialist, 'sunday', 3);
+      const ibtisam = await mk(models[Teacher.name], {
+        name: 'أ. ابتسام', email: 'ibtisam@x.com', specialization: 'اللغة العربية',
+        isActive: true, schoolId,
+      });
+      await lecture(ibtisam, 'sunday', 3, { classId: classA });
+      await lecture(ibtisam, 'sunday', 4, { classId: classA });
+      await checkInAllExcept(arabicTeacher);
+
+      const names = suggestionsFor(await coverage(), L1).map((s: any) => s.name);
+
+      expect(names.slice(0, 2)).toEqual(['أ. منى', 'أ. ابتسام']);
+    });
+
+    it('gives an assistant cover counts but no timetable figures, least covered first', async () => {
+      const mkAdmin = (username: string, fullName: string) =>
+        mk(models[Admin.name], {
+          username, email: `${username}@x.com`, password: 'x', role: 'MANAGER',
+          fullName, permissions: [], schoolId,
+        });
+      const amal = await mkAdmin('mgr1', 'أ. أمل');
+      const noura = await mkAdmin('mgr2', 'أ. نورة');
+      await checkInAllExcept(arabicTeacher);
+
+      await assignOn(DATE, L2, amal);                       // today, slot 2
+      await pastCover('2026-11-08', L1, amal, 'Admin');     // last week
+
+      const suggestions = suggestionsFor(await coverage(), L1);
+      const admins = suggestions.filter((s: any) => s.type === 'Admin');
+
+      expect(of(suggestions, amal).load).toEqual({
+        periodsToday: null, weeklyPeriods: null,
+        coversToday: 1, coversThisWeek: 1, coversThisTerm: 2,
+        busyBefore: null, busyAfter: null, heavy: false,
+      });
+      // Alphabetically أمل comes first; her cover this week puts her behind.
+      expect(admins.map((a: any) => a.teacherId)).toEqual([String(noura), String(amal)]);
+    });
+
+    it('flags as heavy exactly whom the cover report flags as overloaded', async () => {
+      // سارة three, منى one: the report's own example.
+      await pastCover('2026-11-08', L1, freeTeacher);
+      await pastCover('2026-11-08', L2, freeTeacher);
+      await pastCover('2026-11-08', L3, freeTeacher);
+      await pastCover('2026-11-09', L1, arabicSpecialist);
+      await checkInAllExcept(arabicTeacher);
+
+      const report: any = await asTenant(() => service.getCoverReport('2026-11-01', '2026-11-14'));
+      const overloaded = report.overloaded.map((o: any) => o.teacherId);
+      const suggestions = suggestionsFor(await coverage(), L1);
+
+      expect(overloaded).toEqual([String(freeTeacher)]);
+      for (const s of suggestions) {
+        expect(s.load.heavy).toBe(overloaded.includes(s.teacherId));
+      }
+      expect(of(suggestions, freeTeacher).load.heavy).toBe(true);
+    });
+
+    it('flags nobody heavy on two against one', async () => {
+      await pastCover('2026-11-08', L1, freeTeacher);
+      await pastCover('2026-11-08', L2, freeTeacher);
+      await pastCover('2026-11-09', L1, arabicSpecialist);
+      await checkInAllExcept(arabicTeacher);
+
+      const suggestions = suggestionsFor(await coverage(), L1);
+      expect(suggestions.some((s: any) => s.load.heavy)).toBe(false);
+    });
+  });
+
   describe('tenant isolation', () => {
     it('keeps another school out of the cover board', async () => {
       const otherSchool = new Types.ObjectId();

@@ -37,6 +37,11 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { PermissionsService } from '../permissions/permissions.service';
 import { adminsWhoCanRead } from '../notifications/admin-audience';
 import { isActivityLecture } from '../subjects/activity.util';
+import {
+  overloadedCarriers,
+  SubstituteLoad,
+  weekStart,
+} from './cover-load.util';
 
 /** Arabic weekday names, Sunday first — «الخميس 2026-12-03». */
 const WEEKDAY_AR = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
@@ -1178,29 +1183,12 @@ export class DutyService {
     const average =
       carriers.length === 0 ? 0 : totalCovered / carriers.length;
 
-    /*
-     * Flagged against what everybody ELSE is carrying, not against an average
-     * that includes them.
-     *
-     * A teacher taking most of the cover drags the average up towards their
-     * own figure and hides behind it: with two carriers on three and one, the
-     * average is two and nobody clears twice it, even though one of them is
-     * doing three quarters of the work. Comparing against the others makes the
-     * lopsidedness visible, which is the entire point of the report.
-     *
-     * The floor of three keeps it from firing on the one-versus-two weeks that
-     * are not yet a pattern.
-     */
+    // Same rule as the cover board's `load.heavy`: see overloadedCarriers.
+    const heavy = overloadedCarriers(
+      carriers.map((r): [string, number] => [r.teacherId, r.covered]),
+    );
     const overloaded = carriers
-      .filter((r) => {
-        if (r.covered < 3) return false;
-        const others = carriers.filter((c) => c.teacherId !== r.teacherId);
-        const othersAverage =
-          others.length === 0
-            ? 0
-            : others.reduce((sum, c) => sum + c.covered, 0) / others.length;
-        return r.covered >= othersAverage * 2;
-      })
+      .filter((r) => heavy.has(r.teacherId))
       .map((r) => ({ teacherId: r.teacherId, name: r.name, covered: r.covered }));
 
     const byDay = new Map<string, number>();
@@ -1282,6 +1270,7 @@ export class DutyService {
       admins,
       staffAttendance,
       staffLeaves,
+      termLoad,
     ]: any[] = await Promise.all([
       this.teacherModel.find({ isActive: { $ne: false } })
         .select('name specialization').lean().exec(),
@@ -1303,6 +1292,23 @@ export class DutyService {
         .select('staffId')
         .lean()
         .exec(),
+      // What each possible substitute already carries this term: her own
+      // weekly load, and every cover she took on one of the term's lectures.
+      // The second query needs the first's ids, so they are chained here
+      // rather than waiting on the whole batch.
+      this.lectureModel
+        .find(termFilter)
+        .select('_id teacherId')
+        .lean()
+        .exec()
+        .then(async (termLectures: any[]) => ({
+          termLectures,
+          termCovers: await this.substitutionModel
+            .find({ lectureId: { $in: termLectures.map((l) => l._id) } })
+            .select('substituteTeacherId date')
+            .lean()
+            .exec(),
+        })),
     ]);
 
     // Administrative assistants have no timetable, so every slot looks free;
@@ -1386,6 +1392,21 @@ export class DutyService {
       busyBySlot.get(lecture.slot).add(String(cover.substituteTeacherId));
     }
 
+    const loadOf = this.buildLoadCounter({
+      date,
+      lectures,
+      existingCover,
+      termLectures: termLoad.termLectures,
+      termCovers: termLoad.termCovers,
+      busyBySlot,
+      // The same people the cover report weighs, so `heavy` matches its
+      // `overloaded` for the same covers.
+      carrierIds: new Set<string>([
+        ...teachers.map((t: any) => String(t._id)),
+        ...admins.map((a: any) => String(a._id)),
+      ]),
+    });
+
     const uncovered: any[] = [];
     const covered: any[] = [];
 
@@ -1458,6 +1479,7 @@ export class DutyService {
             teachers,
             admins: availableAdmins,
             busyBySlot,
+            loadOf,
             slot: lecture.slot,
             excludeId: ownerId,
             needsCoverFrom,
@@ -1518,14 +1540,78 @@ export class DutyService {
   }
 
   /**
-   * Who can take one slot, best fit first: free teachers (specialists ahead),
-   * then administrative assistants. A teacher is a lesson; an assistant is
-   * supervision of the room, so they come after every free teacher.
+   * What each possible substitute already carries, counted once per request.
+   *
+   * Without it the picker is alphabetical and the same two obliging teachers
+   * end up taking everything. Returns a lookup by person and slot; `slot` is
+   * null for an administrator, who has no timetable to count.
+   */
+  private buildLoadCounter(input: {
+    date: Date;
+    lectures: any[];
+    existingCover: any[];
+    termLectures: any[];
+    termCovers: any[];
+    busyBySlot: Map<number, Set<string>>;
+    carrierIds: Set<string>;
+  }): (id: string, slot: number | null) => SubstituteLoad {
+    const tally = (rows: any[], key: (row: any) => any) => {
+      const counts = new Map<string, number>();
+      for (const row of rows) {
+        const id = key(row);
+        if (id == null) continue;
+        counts.set(String(id), (counts.get(String(id)) ?? 0) + 1);
+      }
+      return counts;
+    };
+
+    // Activity lectures count too: the teacher is still in the room.
+    const periodsToday = tally(input.lectures, (l) => l.teacherId);
+    const weeklyPeriods = tally(input.termLectures, (l) => l.teacherId);
+    const coversToday = tally(input.existingCover, (c) => c.substituteTeacherId);
+    const coversThisTerm = tally(input.termCovers, (c) => c.substituteTeacherId);
+
+    const from = weekStart(input.date);
+    const to = new Date(from);
+    to.setUTCDate(to.getUTCDate() + 7);
+    const coversThisWeek = tally(
+      input.termCovers.filter((c) => {
+        const d = new Date(c.date);
+        return d >= from && d < to;
+      }),
+      (c) => c.substituteTeacherId,
+    );
+
+    const heavy = overloadedCarriers(
+      [...coversThisTerm].filter(([id]) => input.carrierIds.has(id)),
+    );
+
+    const busyIn = (slot: number, id: string) =>
+      input.busyBySlot.get(slot)?.has(id) ?? false;
+
+    return (id, slot) => ({
+      periodsToday: slot == null ? null : (periodsToday.get(id) ?? 0),
+      weeklyPeriods: slot == null ? null : (weeklyPeriods.get(id) ?? 0),
+      coversToday: coversToday.get(id) ?? 0,
+      coversThisWeek: coversThisWeek.get(id) ?? 0,
+      coversThisTerm: coversThisTerm.get(id) ?? 0,
+      busyBefore: slot == null ? null : busyIn(slot - 1, id),
+      busyAfter: slot == null ? null : busyIn(slot + 1, id),
+      heavy: heavy.has(id),
+    });
+  }
+
+  /**
+   * Who can take one slot, best fit first: free teachers (specialists ahead,
+   * then the least loaded), then administrative assistants. A teacher is a
+   * lesson; an assistant is supervision of the room, so they come after every
+   * free teacher.
    */
   private suggestSubstitutes(input: {
     teachers: any[];
     admins: any[];
     busyBySlot: Map<number, Set<string>>;
+    loadOf: (id: string, slot: number | null) => SubstituteLoad;
     slot: number;
     excludeId: string | null;
     needsCoverFrom: Set<string>;
@@ -1561,11 +1647,19 @@ export class DutyService {
           sameSubject: specialised,
           type: 'Teacher' as SubstituteType,
           role: 'TEACHER',
+          load: input.loadOf(String(teacher._id), input.slot),
         };
       })
+      // The least-loaded fitting teacher first, so cover spreads out instead
+      // of landing on whoever is at the top of the alphabet.
       .sort((a, b) => {
         if (a.sameSubject !== b.sameSubject) return a.sameSubject ? -1 : 1;
-        return String(a.name).localeCompare(String(b.name), 'ar');
+        return (
+          a.load.coversThisWeek - b.load.coversThisWeek ||
+          a.load.coversToday - b.load.coversToday ||
+          (a.load.periodsToday ?? 0) - (b.load.periodsToday ?? 0) ||
+          String(a.name).localeCompare(String(b.name), 'ar')
+        );
       });
 
     const admins = input.admins
@@ -1579,8 +1673,14 @@ export class DutyService {
         sameSubject: false,
         type: 'Admin' as SubstituteType,
         role: admin.role,
+        // No timetable: own periods and neighbouring slots are null.
+        load: input.loadOf(String(admin._id), null),
       }))
-      .sort((a, b) => String(a.name).localeCompare(String(b.name), 'ar'));
+      .sort(
+        (a, b) =>
+          a.load.coversThisWeek - b.load.coversThisWeek ||
+          String(a.name).localeCompare(String(b.name), 'ar'),
+      );
 
     return [...teachers, ...admins];
   }
