@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import * as mongoose from 'mongoose';
@@ -21,6 +22,8 @@ import { Project } from '../projects/schemas/project.schema';
 import { ProjectSubmission } from '../projects/schemas/project-submission.schema';
 import { Lecture } from '../lectures/schemas/lecture.schema';
 import { Term } from '../terms/schemas/term.schema';
+import { StudentEarlyLeave } from '../attendance/schemas/student-early-leave.schema';
+import { onLeaveRows, trackingRowKey } from '../attendance/early-leave.util';
 import { StudentClassResolverService } from '../enrollments/student-class-resolver.service';
 import { isActivitySubject } from '../subjects/activity.util';
 import {
@@ -80,6 +83,11 @@ export class GradeRegisterService {
     @InjectModel(Lecture.name) private readonly lectureModel: Model<Lecture>,
     @InjectModel(Term.name) private readonly termModel: Model<Term>,
     private readonly studentClassResolver: StudentClassResolverService,
+    // Periods a student missed on early leave («استئذان») are left out of
+    // her rates like an absence. Optional, and last, for hand-built tests.
+    @Optional()
+    @InjectModel(StudentEarlyLeave.name)
+    private readonly earlyLeaveModel?: Model<StudentEarlyLeave>,
   ) {}
 
   // ─────────────────────────────────────────────── access and loading
@@ -161,9 +169,11 @@ export class GradeRegisterService {
 
     const tracking = await this.trackingModel
       .find({ classId, subjectOfferingId: offeringId, studentId: { $in: studentIds } })
-      .select('studentId date participation homework quizScore quizMaxScore')
+      .select('studentId lectureId date participation homework quizScore quizMaxScore')
       .lean()
       .exec();
+    // Periods after she left early: not attended, though not an absence.
+    const onLeave = await onLeaveRows(this.earlyLeaveModel, this.lectureModel, tracking as any[]);
     const dates = [...new Set(tracking.map((t: any) => new Date(t.date).getTime()))].map((d) => new Date(d));
     const absences = dates.length
       ? await this.attendanceModel
@@ -218,7 +228,10 @@ export class GradeRegisterService {
     return students.map((student: any) => {
       const sid = String(student._id);
       const mine = tracking.filter((t: any) => String(t.studentId) === sid);
-      const present = mine.filter((t: any) => !absent.has(`${sid}|${new Date(t.date).getTime()}`));
+      const present = mine.filter(
+        (t: any) =>
+          !absent.has(`${sid}|${new Date(t.date).getTime()}`) && !onLeave.has(trackingRowKey(t)),
+      );
 
       const participationRate = present.length
         ? present.filter((t: any) => t.participation !== false).length / present.length

@@ -1,3 +1,4 @@
+import { StudentEarlyLeave, StudentEarlyLeaveSchema } from '../attendance/schemas/student-early-leave.schema';
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { GradeRegisterSheet, GradeRegisterSheetSchema } from './schemas/grade-register-sheet.schema';
@@ -32,6 +33,7 @@ import { GradeRegisterController } from './grade-register.controller';
       { name: ProjectSubmission.name, schema: ProjectSubmissionSchema },
       { name: Lecture.name, schema: LectureSchema },
       { name: Term.name, schema: TermSchema },
+      { name: StudentEarlyLeave.name, schema: StudentEarlyLeaveSchema },
     ]),
   ],
   controllers: [GradeRegisterController],

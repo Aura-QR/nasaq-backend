@@ -4,6 +4,8 @@ import { MongooseModule } from '@nestjs/mongoose';
 import { AttendanceController } from './attendance.controller';
 import { AttendanceService } from './attendance.service';
 import { Attendance, AttendanceSchema } from './schemas/attendance.schema';
+import { StudentEarlyLeave, StudentEarlyLeaveSchema } from './schemas/student-early-leave.schema';
+import { EarlyLeaveService } from './early-leave.service';
 import { Student, StudentSchema } from '../students/schemas/student.schema';
 import { Class, ClassSchema } from '../classes/schemas/class.schema';
 import { Lecture, LectureSchema } from '../lectures/schemas/lecture.schema';
@@ -32,10 +34,12 @@ import { PreparationContentModule } from '../preparation/preparation-content.mod
       { name: Admin.name, schema: AdminSchema },
       // Read to let a period's substitute act on it for the day.
       { name: Substitution.name, schema: SubstitutionSchema },
+      // «استئذان طالب»: read by the sheet, the absence guard and daily tracking.
+      { name: StudentEarlyLeave.name, schema: StudentEarlyLeaveSchema },
     ]),
   ],
   controllers: [AttendanceController],
-  providers: [AttendanceService],
+  providers: [AttendanceService, EarlyLeaveService],
   exports: [AttendanceService, MongooseModule],
 })
 export class AttendanceModule {}

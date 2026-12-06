@@ -17,6 +17,7 @@ import { TrackingSummaryQueryDto } from './dto/tracking-summary-query.dto';
 import { Lecture } from '../lectures/schemas/lecture.schema';
 import { Student } from '../students/schemas/student.schema';
 import { Attendance } from '../attendance/schemas/attendance.schema';
+import { StudentEarlyLeave } from '../attendance/schemas/student-early-leave.schema';
 import { AttendanceService } from '../attendance/attendance.service';
 import { tenantLocalStorage } from '../tenancy/tenant-storage';
 import { Substitution } from '../duty/schemas/substitution.schema';
@@ -63,7 +64,22 @@ export class DailyTrackingService {
     @Optional()
     @InjectModel(GradeRegisterSheet.name)
     private readonly registerModel?: Model<GradeRegisterSheet>,
+    // «استئذان طالب». Optional and last so hand-built services in tests work.
+    @Optional()
+    @InjectModel(StudentEarlyLeave.name)
+    private readonly earlyLeaveModel?: Model<StudentEarlyLeave>,
   ) {}
+
+  /** Today's early leaves in a class: studentId → the first period missed. */
+  private async leavesFor(classId: any, date: Date): Promise<Map<string, number>> {
+    if (!this.earlyLeaveModel) return new Map();
+    const rows: any[] = await this.earlyLeaveModel
+      .find({ classId: new mongoose.Types.ObjectId(String(classId)), date })
+      .select('studentId fromSlot')
+      .lean()
+      .exec();
+    return new Map(rows.map((l) => [String(l.studentId), Number(l.fromSlot)]));
+  }
 
   /**
    * Apply the defaults once, on the server.
@@ -239,6 +255,23 @@ export class DailyTrackingService {
 
     const records = dto.records.map((r) => DailyTrackingService.resolveRecord(r));
 
+    // «استئذان»: who left school early today, read once for the whole sheet.
+    // From her `fromSlot` on she was not in the lesson, whatever the sheet
+    // says: kept like an absent student's row, but never as an absence —
+    // she came to school, and her family is not asked why she was away.
+    const leaves = await this.leavesFor(classId, date);
+    const slot = Number((lecture as any).slot);
+    const onLeave: string[] = [];
+    for (const r of records) {
+      const fromSlot = leaves.get(r.studentId);
+      if (fromSlot === undefined || !Number.isFinite(slot) || slot < fromSlot) continue;
+      r.participation = false;
+      r.homework = false;
+      r.quiz = null;
+      r.quizScore = null;
+      onLeave.push(r.studentId);
+    }
+
     // A mark needs its out-of, and cannot be above it.
     const scored = records.filter((r) => typeof r.quizScore === 'number');
     if (scored.length) {
@@ -329,7 +362,13 @@ export class DailyTrackingService {
       })),
     );
 
-    const attendance = await this.syncAttendance(records, String(classId), dto.date, user);
+    const attendance = await this.syncAttendance(
+      records,
+      String(classId),
+      dto.date,
+      user,
+      new Set(leaves.keys()),
+    );
 
     return {
       status: true,
@@ -339,6 +378,9 @@ export class DailyTrackingService {
         date: dto.date,
         saved: records.length,
         attendance,
+        // Students who left school early before this period (استئذان):
+        // saved as not in the lesson, and no absence recorded for them.
+        onLeave,
       },
     };
   }
@@ -356,10 +398,16 @@ export class DailyTrackingService {
     classId: string,
     date: string,
     user: any,
+    onLeaveToday: Set<string> = new Set(),
   ) {
     const day = this.parseSchoolDate(date);
+    // A student on early leave today came to school: never an absence, from
+    // any period. Taken out here rather than left for create() to refuse, so
+    // she is not counted among the failures.
     const shouldBeAbsent = new Set(
-      records.filter((r) => r.absent).map((r) => r.studentId),
+      records
+        .filter((r) => r.absent && !onLeaveToday.has(r.studentId))
+        .map((r) => r.studentId),
     );
 
     const existing = await this.attendanceModel
@@ -374,7 +422,10 @@ export class DailyTrackingService {
     const toLift = [...alreadyAbsent.keys()].filter(
       // Only students on this sheet. A student the payload never mentioned
       // keeps whatever another period already recorded.
-      (id) => !shouldBeAbsent.has(id) && records.some((r) => r.studentId === id),
+      (id) =>
+        !shouldBeAbsent.has(id) &&
+        !onLeaveToday.has(id) &&
+        records.some((r) => r.studentId === id),
     );
 
     let created = 0;
@@ -496,12 +547,22 @@ export class DailyTrackingService {
           as: 'absence',
         },
       },
-      { $addFields: { present: { $eq: [{ $size: '$absence' }, 0] } } },
+      // «استئذان»: a period at or after the one she left from. She was not
+      // in it, but she came to school, so it is neither present (her rates
+      // do not count it — she cannot participate in a lesson she left
+      // before) nor absent (no absence was recorded and none is reported).
+      ...this.onLeaveStages(schoolId),
+      {
+        $addFields: {
+          present: { $and: [{ $eq: [{ $size: '$absence' }, 0] }, { $not: ['$onLeave'] }] },
+        },
+      },
       {
         $group: {
           _id: '$studentId',
           totalLectures: { $sum: 1 },
           presentCount: { $sum: { $cond: ['$present', 1, 0] } },
+          onLeaveCount: { $sum: { $cond: ['$onLeave', 1, 0] } },
           // Counted only on days she was present, so the denominator below
           // is the same population as the numerator.
           participationCount: {
@@ -548,7 +609,11 @@ export class DailyTrackingService {
           studentName: { $ifNull: ['$student.name', ''] },
           totalLectures: 1,
           presentCount: 1,
-          absentCount: { $subtract: ['$totalLectures', '$presentCount'] },
+          // Periods missed on early leave: counted apart, in neither column.
+          onLeaveCount: 1,
+          absentCount: {
+            $subtract: ['$totalLectures', { $add: ['$presentCount', '$onLeaveCount'] }],
+          },
           participationCount: 1,
           homeworkCount: 1,
           // null rather than 0 when she was never present: "no data" is not
@@ -629,6 +694,70 @@ export class DailyTrackingService {
         students: rows,
       },
     };
+  }
+
+  /**
+   * Aggregation stages that set `onLeave` on each tracking row: true when the
+   * student has an early leave that day and this period's slot is at or after
+   * its `fromSlot`. Raw $lookups, so schoolId is matched by hand.
+   */
+  private onLeaveStages(schoolId: mongoose.Types.ObjectId): any[] {
+    if (!this.earlyLeaveModel) return [{ $addFields: { onLeave: false } }];
+    return [
+      {
+        $lookup: {
+          from: this.earlyLeaveModel.collection.name,
+          let: { s: '$studentId', d: '$date' },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ['$schoolId', schoolId] },
+                    { $eq: ['$studentId', '$$s'] },
+                    { $eq: ['$date', '$$d'] },
+                  ],
+                },
+              },
+            },
+            { $limit: 1 },
+            { $project: { _id: 0, fromSlot: 1 } },
+          ],
+          as: 'leave',
+        },
+      },
+      {
+        // The period's slot, read only for rows on a leave day: the others
+        // look up null, which matches nothing.
+        $lookup: {
+          from: this.lectureModel.collection.name,
+          let: {
+            l: { $cond: [{ $gt: [{ $size: '$leave' }, 0] }, '$lectureId', null] },
+          },
+          pipeline: [
+            { $match: { $expr: { $eq: ['$_id', '$$l'] } } },
+            { $project: { _id: 0, slot: 1 } },
+          ],
+          as: 'period',
+        },
+      },
+      {
+        $addFields: {
+          onLeave: {
+            $cond: [
+              { $and: [{ $gt: [{ $size: '$leave' }, 0] }, { $gt: [{ $size: '$period' }, 0] }] },
+              {
+                $gte: [
+                  { $arrayElemAt: ['$period.slot', 0] },
+                  { $arrayElemAt: ['$leave.fromSlot', 0] },
+                ],
+              },
+              false,
+            ],
+          },
+        },
+      },
+    ];
   }
 
   /** A percentage of the days she was present, or null when there were none. */

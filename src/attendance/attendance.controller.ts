@@ -29,6 +29,10 @@ import {
   ReviewAbsenceExcuseDto,
   SubmitAbsenceExcuseDto,
 } from './dto/absence-excuse.dto';
+import { CreateEarlyLeaveDto, ListEarlyLeavesQueryDto } from './dto/early-leave.dto';
+import { EarlyLeaveService } from './early-leave.service';
+import { Roles } from '../auth/decorators/roles.decorator';
+import { Role } from '../auth/enums/role.enum';
 
 // NO class-level @UseGuards(AbilitiesGuard) here, deliberately.
 //
@@ -43,7 +47,10 @@ import {
 @Controller('attendance')
 @ApiTags('Attendance')
 export class AttendanceController {
-  constructor(private readonly attendanceService: AttendanceService) {}
+  constructor(
+    private readonly attendanceService: AttendanceService,
+    private readonly earlyLeaves: EarlyLeaveService,
+  ) {}
 
   @Post()
   @CheckAbilities({ action: 'create', subject: 'Attendance' })
@@ -189,6 +196,64 @@ export class AttendanceController {
     @Body() dto: ReviewAbsenceExcuseDto,
   ) {
     return await this.attendanceService.reviewExcuse(id, user, dto);
+  }
+
+  // ───────────────────────────────── early leave («استئذان طالب»)
+  //
+  // Declared above `:id` for the same reason as the excuses: 'early-leaves'
+  // would otherwise be taken for an attendance id.
+
+  @ApiOperation({
+    summary: 'Record that a student left school early (استئذان)',
+    description:
+      'Not an absence: no attendance row, no notice to the family. Periods ' +
+      'from `fromSlot` on are kept by daily tracking as not attended. If she ' +
+      'was already marked absent today the request is refused with 409 ' +
+      '(`data.absence`) unless `liftAbsence: true`, which deletes that ' +
+      'absence — never one the family has sent an excuse for (400).',
+  })
+  @ApiResponse({ status: 201, description: 'Leave recorded; the student is told' })
+  @ApiResponse({ status: 400, description: 'Already recorded today, or the absence has an excuse' })
+  @ApiResponse({ status: 409, description: 'She is marked absent today; resend with liftAbsence' })
+  @Post('early-leaves')
+  @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR)
+  @CheckAbilities({ action: 'update', subject: 'Attendance' })
+  @HttpCode(HttpStatus.CREATED)
+  async createEarlyLeave(@Body() dto: CreateEarlyLeaveDto, @CurrentUser() user: any) {
+    return await this.earlyLeaves.create(dto, user);
+  }
+
+  @ApiOperation({ summary: "The signed-in student's own early leaves this school year" })
+  @Get('early-leaves/me')
+  @Roles(Role.STUDENT)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  async myEarlyLeaves(@CurrentUser() user: any) {
+    return await this.earlyLeaves.mine(user);
+  }
+
+  @ApiOperation({ summary: "A day's early leaves, optionally for one class" })
+  @ApiQuery({ name: 'date', required: false, description: 'YYYY-MM-DD; today at school by default' })
+  @ApiQuery({ name: 'classId', required: false, type: String })
+  @Get('early-leaves')
+  @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR)
+  @CheckAbilities({ action: 'update', subject: 'Attendance' })
+  @HttpCode(HttpStatus.OK)
+  async listEarlyLeaves(@Query() query: ListEarlyLeavesQueryDto) {
+    return await this.earlyLeaves.list(query);
+  }
+
+  @ApiOperation({
+    summary: 'Delete an early leave',
+    description: 'An absence the leave lifted is not restored.',
+  })
+  @ApiParam({ name: 'id', description: 'Early leave ID', type: String })
+  @Delete('early-leaves/:id')
+  @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR)
+  @CheckAbilities({ action: 'update', subject: 'Attendance' })
+  @HttpCode(HttpStatus.OK)
+  async deleteEarlyLeave(@Param('id') id: string) {
+    return await this.earlyLeaves.remove(id);
   }
 
   @Patch(':id')

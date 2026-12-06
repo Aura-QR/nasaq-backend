@@ -14,6 +14,7 @@ import { Model } from 'mongoose';
 import * as mongoose from 'mongoose';
 import { CreateAttendanceDto } from './dto/create-attendance.dto';
 import { Attendance } from './schemas/attendance.schema';
+import { StudentEarlyLeave } from './schemas/student-early-leave.schema';
 import { UpdateAttendanceDto } from './dto/update-attendance.dto';
 import { Student } from '../students/schemas/student.schema';
 import { Class } from '../classes/schemas/class.schema';
@@ -76,6 +77,11 @@ export class AttendanceService {
     @Optional() private readonly permissions?: PermissionsService,
     // Which homework is due in this period, so the «واجب» tick says what it is for.
     @Optional() private readonly homework?: HomeworkService,
+    // «استئذان طالب»: a student who left early is not absent that day.
+    // Optional, and last, so the unit tests that build this by hand still do.
+    @Optional()
+    @InjectModel(StudentEarlyLeave.name)
+    private readonly earlyLeaveModel?: Model<StudentEarlyLeave>,
   ) {}
 
   /**
@@ -585,16 +591,29 @@ export class AttendanceService {
     const classId = (lecture as any).classId?._id ?? (lecture as any).classId;
     const day = new Date(date);
 
-    const [students, absences] = await Promise.all([
+    const [students, absences, leaves] = await Promise.all([
       this.studentModel
         .find({ classId, isActive: true })
         .select('name firstName familyName schoolEmail')
         .sort({ name: 1 })
         .exec(),
       this.attendanceModel.find({ classId, date: day }).select('studentId').exec(),
+      this.earlyLeaveModel
+        ? this.earlyLeaveModel
+            .find({ classId, date: day })
+            .select('studentId fromSlot leftAt reason')
+            .lean()
+            .exec()
+        : Promise.resolve([] as any[]),
     ]);
 
     const absentIds = new Set(absences.map((a) => a.studentId.toString()));
+    const leaveByStudent = new Map<string, any>(
+      (leaves as any[]).map((l) => [
+        String(l.studentId),
+        { fromSlot: l.fromSlot, leftAt: l.leftAt, reason: l.reason },
+      ]),
+    );
 
     // The behavioural record for the same period, if one has been saved.
     // Injected rather than served from its own endpoint so the screen still
@@ -644,6 +663,10 @@ export class AttendanceService {
             name: s.name,
             schoolEmail: s.schoolEmail,
             absent: absentIds.has(id),
+            // She left school early today (استئذان); null when she did not.
+            // From period `fromSlot` on, the client shows her as not in the
+            // lesson, and saving the sheet records her that way regardless.
+            earlyLeave: leaveByStudent.get(id) ?? null,
             ...row,
           };
         }),
@@ -660,6 +683,7 @@ export class AttendanceService {
     const classData = await this.validateAndGetClass(createAttendanceDto.classId);
     
     await this.validateStudentBelongsToClass(student, classData);
+    await this.assertNotOnEarlyLeave(createAttendanceDto.studentId, createAttendanceDto.date);
     await this.assertMayRecordForClass(
       user,
       createAttendanceDto.classId,
@@ -825,6 +849,24 @@ export class AttendanceService {
   }
 
   // ==================== Private Helper Methods ====================
+
+  /**
+   * A student who left early that day came to school: she is not absent, and
+   * her family must not be asked why she was away.
+   */
+  private async assertNotOnEarlyLeave(studentId: string, date: string) {
+    if (!this.earlyLeaveModel) return;
+    const leave: any = await this.earlyLeaveModel
+      .findOne({ studentId: new mongoose.Types.ObjectId(studentId), date: new Date(date) })
+      .select('fromSlot')
+      .lean()
+      .exec();
+    if (leave) {
+      throw new BadRequestException(
+        `الطالب مستأذن اليوم من الحصة ${leave.fromSlot}، ولا يُسجَّل له غياب`,
+      );
+    }
+  }
 
   /**
    * Validates ObjectId format

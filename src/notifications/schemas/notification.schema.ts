@@ -78,6 +78,8 @@ export const NOTIFICATION_TYPES = [
   'exam_graded',
   // A makeup exam («اختبار بديل») was set for this student.
   'makeup_exam_scheduled',
+  // The school let this student leave early («استئذان») — sent to the student.
+  'student_early_leave',
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 
