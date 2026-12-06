@@ -1,3 +1,4 @@
+/// <reference types="jest" />
 import {
   CanActivate,
   ExecutionContext,
@@ -9,7 +10,7 @@ import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { getConnectionToken, MongooseModule } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Connection, Types } from 'mongoose';
-import * as request from 'supertest';
+import request = require('supertest');
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { GlobalExceptionFilter } from '../filters/http-exception.filter';
 import { TenantContextInterceptor } from '../tenancy/tenant-context.interceptor';
