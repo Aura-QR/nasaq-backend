@@ -39,7 +39,7 @@ export class ClassesController {
 
   @ApiOperation({ summary: 'Get all classes, optionally filtered by academic year or grade level' })
   @ApiResponse({ status: 200, description: 'Classes fetched successfully' })
-  @ApiQuery({ name: 'academicYearId', required: false })
+  @ApiQuery({ name: 'academicYearId', required: false, description: "Defaults to the active year; 'all' for every year" })
   @ApiQuery({ name: 'gradeLevelId', required: false })
   @CheckAbilities({ action: 'read', subject: 'Class', roles: [Role.MANAGER] })
   @Get()
@@ -53,7 +53,7 @@ export class ClassesController {
 
   @ApiOperation({ summary: 'Get summary list of classes' })
   @ApiResponse({ status: 200, description: 'List of classes fetched successfully' })
-  @ApiQuery({ name: 'academicYearId', required: false })
+  @ApiQuery({ name: 'academicYearId', required: false, description: "Defaults to the active year; 'all' for every year" })
   @CheckAbilities({ action: 'read', subject: 'Class', roles: [Role.MANAGER] })
   @Get('list')
   @HttpCode(HttpStatus.OK)

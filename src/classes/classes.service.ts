@@ -117,11 +117,27 @@ export class ClassesService {
     return this.findOne(newClass._id.toString());
   }
 
-  async findAll(academicYearId?: string, gradeLevelId?: string) {
-    const filter: any = {};
+  /**
+   * Which year's classes a list returns.
+   *
+   * No academicYearId means the active year: every picker that records
+   * something today (attendance, early leave, exams, the timetable) wants this
+   * year's classes, and last year's share their names («أول أ» twice). Pages
+   * that show every year — class management with no year picked, labels on
+   * old records — send `academicYearId=all`. A school with no active year
+   * gets every class, as before.
+   */
+  private async yearFilter(academicYearId?: string): Promise<Record<string, any>> {
+    if (academicYearId === 'all') return {};
     if (academicYearId) {
-      filter.academicYearId = new mongoose.Types.ObjectId(academicYearId);
+      return { academicYearId: new mongoose.Types.ObjectId(academicYearId) };
     }
+    const scope = await currentScope(this.classModel.db);
+    return scope.yearId ? { academicYearId: scope.yearId } : {};
+  }
+
+  async findAll(academicYearId?: string, gradeLevelId?: string) {
+    const filter: any = await this.yearFilter(academicYearId);
     if (gradeLevelId) {
       filter.gradeLevelId = new mongoose.Types.ObjectId(gradeLevelId);
     }
@@ -136,10 +152,7 @@ export class ClassesService {
   }
 
   async list(academicYearId?: string) {
-    const filter: any = {};
-    if (academicYearId) {
-      filter.academicYearId = new mongoose.Types.ObjectId(academicYearId);
-    }
+    const filter: any = await this.yearFilter(academicYearId);
 
     const classes = await this.classModel
       .find(filter)
