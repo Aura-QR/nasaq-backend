@@ -183,14 +183,14 @@ export class RemoteLearningService {
   }
 
   /** stageId per class id. */
-  private async stageOfClasses(classIds: string[]): Promise<Map<string, string>> {
+  async stageOfClasses(classIds: string[]): Promise<Map<string, string>> {
     const classes: any[] = await this.classes.find({ _id: { $in: classIds } }).select('gradeLevelId').lean();
     const grades: any[] = await this.grades.find({ _id: { $in: classes.map((c) => c.gradeLevelId).filter(Boolean) } }).select('stageId').lean();
     const stageOfGrade = new Map(grades.map((g) => [id(g), id(g.stageId)]));
     return new Map(classes.map((c) => [id(c), stageOfGrade.get(id(c.gradeLevelId)) || '']));
   }
 
-  private covers(remoteDays: any[], stageId: string) {
+  covers(remoteDays: any[], stageId: string) {
     return remoteDays.some((d) => !(d.stageIds || []).length || (d.stageIds || []).some((s: any) => id(s) === stageId));
   }
 

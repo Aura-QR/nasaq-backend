@@ -17,6 +17,8 @@ import {
 import { FilesInterceptor } from '@nestjs/platform-express';
 import { PreparationService } from './preparation.service';
 import { LessonContentService } from './lesson-content.service';
+import { PreparationStatsService } from './preparation-stats.service';
+import { PreparationStatsQueryDto } from './dto/preparation-stats-query.dto';
 import { CreatePreparationDto } from './dto/create-preparation.dto';
 import { UpdatePreparationDto } from './dto/update-preparation.dto';
 import { ReviewPreparationDto } from './dto/review-preparation.dto';
@@ -62,6 +64,7 @@ export class PreparationController {
     private readonly content: PreparationContentService,
     private readonly lessonContent: LessonContentService,
     private readonly handIns: HomeworkSubmissionService,
+    private readonly statsService: PreparationStatsService,
   ) {}
 
   @ApiOperation({ summary: 'Create a new preparation' })
@@ -272,6 +275,16 @@ export class PreparationController {
       user,
       req,
     );
+  }
+
+  @ApiOperation({
+    summary: "Per teacher over a period: lessons prepared and their activities, enrichments, quizzes and homework (by review status), and exams-page tests (by type)",
+    description: 'A preparation counts in the period its weekOf (a Saturday) falls in. At most 200 days; the current term by default.',
+  })
+  @Get('stats')
+  @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR, Role.SUPER_ADMIN)
+  stats(@Query() query: PreparationStatsQueryDto) {
+    return this.statsService.stats(query);
   }
 
   @Get('reference-lists')

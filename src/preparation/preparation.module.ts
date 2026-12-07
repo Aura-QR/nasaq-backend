@@ -7,6 +7,7 @@ import { MongooseModule } from '@nestjs/mongoose';
 import { PreparationController } from './preparation.controller';
 import { PreparationService } from './preparation.service';
 import { LessonContentService } from './lesson-content.service';
+import { PreparationStatsService } from './preparation-stats.service';
 import { Preparation, PreparationSchema } from './schemas/preparation.schema';
 import { LecturesModule } from '../lectures/lectures.module';
 import { CaslModule } from '../casl/casl.module';
@@ -30,7 +31,7 @@ import { ExamsModule } from '../exams/exams.module';
     CaslModule,
   ],
   controllers: [PreparationController],
-  providers: [PreparationService, LessonContentService],
+  providers: [PreparationService, LessonContentService, PreparationStatsService],
   exports: [PreparationService, LessonContentService, MongooseModule],
 })
 export class PreparationModule {}

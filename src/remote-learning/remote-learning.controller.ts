@@ -7,7 +7,8 @@ import { Role } from '../auth/enums/role.enum';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { MongoIdPipe } from '../common/pipes/mongo-id.pipe';
 import { RemoteLearningService } from './remote-learning.service';
-import { CreateRemoteDayDto, LessonLinkDto, MeetingUrlDto } from './dto';
+import { RemoteLearningStatsService } from './remote-learning-stats.service';
+import { CreateRemoteDayDto, LessonLinkDto, MeetingUrlDto, RemoteStatsQueryDto } from './dto';
 
 
 @Controller('remote-learning')
@@ -15,7 +16,10 @@ import { CreateRemoteDayDto, LessonLinkDto, MeetingUrlDto } from './dto';
 @UseGuards(JwtAuthGuard, AbilitiesGuard)
 @ApiBearerAuth()
 export class RemoteLearningController {
-  constructor(private readonly service: RemoteLearningService) {}
+  constructor(
+    private readonly service: RemoteLearningService,
+    private readonly statsService: RemoteLearningStatsService,
+  ) {}
 
   @Get('days')
   @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR, Role.SUPER_ADMIN)
@@ -44,6 +48,16 @@ export class RemoteLearningController {
   @ApiQuery({ name: 'date', required: false })
   dayPlan(@Query('date') date?: string) {
     return this.service.dayPlan(date);
+  }
+
+  @Get('stats')
+  @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR, Role.SUPER_ADMIN)
+  @ApiOperation({
+    summary: 'Platform statistics over a period: lessons, links, teacher check-ins, student attendance and interaction',
+    description: 'scope=remote (default): remote days and the classes they cover; scope=all: every working day and class. At most 200 days.',
+  })
+  stats(@Query() query: RemoteStatsQueryDto, @CurrentUser() user: any) {
+    return this.statsService.stats(query, user);
   }
 
   @Get('teachers')

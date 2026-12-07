@@ -1,5 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsArray, IsMongoId, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import { IsArray, IsIn, IsMongoId, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import { StatsPeriodQueryDto } from '../common/dto/stats-period-query.dto';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 /** Any https meeting link: Teams, Zoom, Google Meet. Empty clears it. */
@@ -44,4 +45,16 @@ export class LessonLinkDto {
   @IsString()
   @Matches(LINK, { message: 'الرابط يجب أن يبدأ بـ https://' })
   joinUrl: string;
+}
+
+export class RemoteStatsQueryDto extends StatsPeriodQueryDto {
+  @ApiProperty({ required: false, enum: ['remote', 'all'], default: 'remote', description: 'remote: remote days only; all: every working day' })
+  @IsOptional()
+  @IsIn(['remote', 'all'])
+  scope?: 'remote' | 'all';
+
+  @ApiProperty({ required: false, description: 'Only the classes of this stage' })
+  @IsOptional()
+  @IsMongoId({ message: 'معرّف المرحلة غير صالح' })
+  stageId?: string;
 }
