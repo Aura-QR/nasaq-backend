@@ -1368,12 +1368,20 @@ export class TeacherAttendanceService {
     // «بإذن» is decided from the leaves now, not from the flag stored at
     // check-out: an approval that came after she left counts, and old records
     // need no repair. One query for the period.
-    const approvedEarly = await approvedEarlyLeaveKeys(
-      this.leaveRequestModel,
-      normalizeDate(query.dateFrom),
-      normalizeDate(query.dateTo),
-      query.teacherId ? new Types.ObjectId(query.teacherId) : undefined,
-    );
+    //
+    // If the leaves cannot be read, the report still comes back, with the
+    // split null — unknown — rather than every departure called «بدون إذن».
+    let approvedEarly: Set<string> | null = null;
+    try {
+      approvedEarly = await approvedEarlyLeaveKeys(
+        this.leaveRequestModel,
+        normalizeDate(query.dateFrom),
+        normalizeDate(query.dateTo),
+        query.teacherId ? new Types.ObjectId(query.teacherId) : undefined,
+      );
+    } catch (error: any) {
+      this.logger.error(`Could not read approved early leaves: ${error?.message}`);
+    }
 
     const limit = teacherAbsenceLimitOf(settings);
     const activeIds = new Set((activeTeachers as any[]).map((t) => String(t._id)));
@@ -1511,10 +1519,10 @@ export class TeacherAttendanceService {
       totalAbsentDays: sum('daysAbsent'),
       totalAbsentExcused: sum('daysAbsentExcused'),
       totalAbsentUnexcused: sum('daysAbsentUnexcused'),
-      totalLeftEarlyApproved: sum('daysLeftEarlyApproved'),
-      totalLeftEarlyUnapproved: sum('daysLeftEarlyUnapproved'),
-      totalEarlyLeaveMinutesApproved: sum('earlyLeaveMinutesApproved'),
-      totalEarlyLeaveMinutesUnapproved: sum('earlyLeaveMinutesUnapproved'),
+      totalLeftEarlyApproved: approvedEarly ? sum('daysLeftEarlyApproved') : null,
+      totalLeftEarlyUnapproved: approvedEarly ? sum('daysLeftEarlyUnapproved') : null,
+      totalEarlyLeaveMinutesApproved: approvedEarly ? sum('earlyLeaveMinutesApproved') : null,
+      totalEarlyLeaveMinutesUnapproved: approvedEarly ? sum('earlyLeaveMinutesUnapproved') : null,
       perfectAttendanceCount: counted.filter((r) => r.workingDays > 0 && r.daysAbsent === 0)
         .length,
       teacherAbsenceAlertDays: limit,
@@ -1612,10 +1620,11 @@ export class TeacherAttendanceService {
         daysLate: row?.daysLate ?? 0,
         totalLateMinutes: row?.totalLateMinutes ?? 0,
         daysLeftEarly: row?.daysLeftEarly ?? 0,
-        daysLeftEarlyApproved: row?.daysLeftEarlyApproved ?? 0,
-        daysLeftEarlyUnapproved: row?.daysLeftEarlyUnapproved ?? 0,
-        earlyLeaveMinutesApproved: row?.earlyLeaveMinutesApproved ?? 0,
-        earlyLeaveMinutesUnapproved: row?.earlyLeaveMinutesUnapproved ?? 0,
+        // null when the leaves could not be read: unknown, not zero.
+        daysLeftEarlyApproved: row ? row.daysLeftEarlyApproved : 0,
+        daysLeftEarlyUnapproved: row ? row.daysLeftEarlyUnapproved : 0,
+        earlyLeaveMinutesApproved: row ? row.earlyLeaveMinutesApproved : 0,
+        earlyLeaveMinutesUnapproved: row ? row.earlyLeaveMinutesUnapproved : 0,
         attendanceRate: row?.attendanceRate ?? null,
         punctualityRate: row?.punctualityRate ?? null,
         teacherAbsenceAlertDays: limit,
@@ -1680,8 +1689,14 @@ export class TeacherAttendanceService {
       }
     }
     if (leftEarlyIds.length > 0) {
-      const approved = await approvedEarlyLeaveKeys(this.leaveRequestModel, date, date);
-      counts.leftEarlyApproved = leftEarlyIds.filter((id) => approved.has(earlyLeaveKey(id, date))).length;
+      try {
+        const approved = await approvedEarlyLeaveKeys(this.leaveRequestModel, date, date);
+        counts.leftEarlyApproved = leftEarlyIds.filter((id) => approved.has(earlyLeaveKey(id, date))).length;
+      } catch (error: any) {
+        // Unknown, not «بدون إذن»: the snapshot still comes back.
+        counts.leftEarlyApproved = null;
+        this.logger.error(`Could not read approved early leaves: ${error?.message}`);
+      }
     }
 
     if (dayEnded) {
@@ -1856,7 +1871,16 @@ export class TeacherAttendanceService {
  * always add up to daysLeftEarly and totalEarlyLeaveMinutes, which come from
  * the same records.
  */
-function splitEarlyLeave(teacherId: unknown, earlyDays: any[] | undefined, approved: Set<string>) {
+function splitEarlyLeave(teacherId: unknown, earlyDays: any[] | undefined, approved: Set<string> | null) {
+  if (!approved) {
+    // The leaves could not be read: unknown, never guessed.
+    return {
+      daysLeftEarlyApproved: null,
+      daysLeftEarlyUnapproved: null,
+      earlyLeaveMinutesApproved: null,
+      earlyLeaveMinutesUnapproved: null,
+    };
+  }
   const split = {
     daysLeftEarlyApproved: 0,
     daysLeftEarlyUnapproved: 0,

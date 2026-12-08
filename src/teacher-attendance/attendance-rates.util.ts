@@ -87,8 +87,8 @@ export interface DayCounts {
   late: number;
   latenessNotTracked: number;
   leftEarly: number;
-  /** Of leftEarly, those with an approved early leave (استئذان) that day. */
-  leftEarlyApproved?: number;
+  /** Of leftEarly, those with an approved early leave (استئذان) that day. null: the leaves could not be read. */
+  leftEarlyApproved?: number | null;
   /** Absent teachers with an accepted excuse for the day. */
   absentExcused: number;
 }
@@ -115,8 +115,9 @@ export function daySnapshot(date: string, counts: DayCounts, dayEnded: boolean) 
     absent: dayEnded ? missing : null,
     absentExcused: dayEnded ? counts.absentExcused : null,
     leftEarly: counts.leftEarly,
-    leftEarlyApproved: counts.leftEarlyApproved ?? 0,
-    leftEarlyUnapproved: counts.leftEarly - (counts.leftEarlyApproved ?? 0),
+    leftEarlyApproved: counts.leftEarlyApproved === null ? null : counts.leftEarlyApproved ?? 0,
+    leftEarlyUnapproved:
+      counts.leftEarlyApproved === null ? null : counts.leftEarly - (counts.leftEarlyApproved ?? 0),
     attendanceRate: rateOf(counts.present, counts.expected),
     punctualityRate: rateOf(onTime, counts.present - counts.latenessNotTracked),
   };

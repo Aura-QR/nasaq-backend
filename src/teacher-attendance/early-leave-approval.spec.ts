@@ -247,6 +247,29 @@ describe('early leave approved after check-out', () => {
     expect(today).toMatchObject({ leftEarly: 2, leftEarlyApproved: 1, leftEarlyUnapproved: 1 });
   });
 
+  it('still returns the report when the leaves cannot be read, with the split unknown', async () => {
+    await storedLeave(huda);
+    await leftEarly(huda, '11:30', 90);
+    const find = jest.spyOn(m[LeaveRequest.name], 'find').mockImplementation(() => {
+      throw new Error('leaves unavailable');
+    });
+    try {
+      const report: any = await summary();
+      const row = report.data.find((r: any) => String(r.teacherId) === String(huda));
+      expect(row).toMatchObject({ daysLeftEarly: 1, totalEarlyLeaveMinutes: 90 });
+      expect(row).toMatchObject({
+        daysLeftEarlyApproved: null, daysLeftEarlyUnapproved: null,
+        earlyLeaveMinutesApproved: null, earlyLeaveMinutesUnapproved: null,
+      });
+      expect(report.overview).toMatchObject({ totalLeftEarlyApproved: null, totalLeftEarlyUnapproved: null });
+
+      const today: any = await asSchool(() => attendance.getTodaySnapshot(DAY, owner));
+      expect(today).toMatchObject({ leftEarly: 1, leftEarlyApproved: null, leftEarlyUnapproved: null });
+    } finally {
+      find.mockRestore();
+    }
+  });
+
   it('sets the flag from the leave when a check-out is corrected by hand', async () => {
     await storedLeave(huda, { leaveAt: '11:00' });
     const id = await leftEarly(huda, '12:00', 60);
