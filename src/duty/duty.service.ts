@@ -793,12 +793,16 @@ export class DutyService {
           .exec()
       : null;
 
+    const busyMessage = `${substitute.name} مشغول في نفس الوقت: مكلّف بحصة احتياط أخرى في الخانة نفسها`;
     const saved = await this.substitutionModel
       .findOneAndUpdate(
         { date, lectureId: lecture._id },
         {
           date,
           lectureId: lecture._id,
+          // Copied from the lecture so the unique index can refuse a second
+          // cover for the same person in the same period.
+          slot: lecture.slot,
           absentTeacherId: lecture.teacherId ?? null,
           absentTeacherName: absentTeacher?.name ?? '',
           substituteTeacherId: new mongoose.Types.ObjectId(
@@ -813,7 +817,15 @@ export class DutyService {
         },
         { new: true, upsert: true, setDefaultsOnInsert: true },
       )
-      .exec();
+      .exec()
+      .catch((err: any) => {
+        // Two assignments at the same moment can both pass the check above;
+        // the index lets only one of them in.
+        if (err?.code === 11000 && err?.keyPattern?.slot) {
+          throw new BadRequestException(busyMessage);
+        }
+        throw err;
+      });
 
     // The whole feature turns on this. A manager assigns cover at eight in the
     // morning; without a notice the substitute never learns of it and the
@@ -903,21 +915,26 @@ export class DutyService {
       .exec();
     if (ownLecture) reasons.push('لديه حصة في الخانة نفسها');
 
-    const otherCover = await this.substitutionModel
-      .findOne({
+    // Every other cover that day, not just one: with covers in periods 2 and
+    // 4, reading only the first would let a second period-4 cover through.
+    const otherCovers: any[] = await this.substitutionModel
+      .find({
         date,
         substituteTeacherId,
         lectureId: { $ne: lecture._id },
       })
+      .select('lectureId')
       .lean()
       .exec();
 
-    if (otherCover) {
-      const covered: any = await this.lectureModel
-        .findById((otherCover as any).lectureId)
-        .lean()
+    if (otherCovers.length > 0) {
+      const sameSlot = await this.lectureModel
+        .exists({
+          _id: { $in: otherCovers.map((c) => c.lectureId) },
+          slot: lecture.slot,
+        })
         .exec();
-      if (covered?.slot === lecture.slot) {
+      if (sameSlot) {
         reasons.push('مكلّف بحصة احتياط أخرى في الخانة نفسها');
       }
     }

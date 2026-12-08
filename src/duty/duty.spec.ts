@@ -584,6 +584,79 @@ describe('DutyService', () => {
       expect(await models[Substitution.name].collection.countDocuments({})).toBe(1);
     });
 
+    describe('one cover per period', () => {
+      const busy = 'أ. سارة مشغول في نفس الوقت: مكلّف بحصة احتياط أخرى في الخانة نفسها';
+
+      /** Another Sunday lecture of هيا's in classB, so سارة is free to cover it. */
+      const lectureAt = async (slot: number) =>
+        mk(models[Lecture.name], {
+          classId: classB, subjectOfferingId: new Types.ObjectId(), termId, teacherId: mathsTeacher,
+          dayOfWeek: 'sunday', slot, preparation: [], schoolId,
+        });
+
+      it('checks every other cover that day, not just the first it finds', async () => {
+        // سارة already covers period 2, then period 4 — in that order, so
+        // reading a single cover would see period 2 and let the next through.
+        const A4 = await mk(models[Lecture.name], {
+          classId: classA, subjectOfferingId: new Types.ObjectId(), termId, teacherId: arabicTeacher,
+          dayOfWeek: 'sunday', slot: 4, preparation: [], schoolId,
+        });
+        await assign(L2, freeTeacher);
+        await assign(A4, freeTeacher);
+
+        await expect(assign(await lectureAt(4), freeTeacher)).rejects.toThrow(busy);
+        await expect(assign(await lectureAt(3), freeTeacher)).resolves.toBeDefined();
+      });
+
+      it('stores the period on the cover', async () => {
+        await assign(L2, freeTeacher);
+        const [row]: any[] = await models[Substitution.name].collection.find({}).toArray();
+        expect(row.slot).toBe(2);
+      });
+
+      it('lets only one of two simultaneous assignments in the same period through', async () => {
+        await models[Substitution.name].createIndexes();
+
+        const results = await Promise.allSettled([assign(L1, freeTeacher), assign(L3, freeTeacher)]);
+
+        expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+        const [rejected] = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+        expect(rejected.reason).toMatchObject({ status: 400, message: busy });
+        expect(
+          await models[Substitution.name].collection.countDocuments({ substituteTeacherId: freeTeacher }),
+        ).toBe(1);
+      });
+
+      it('answers with the same 400 when only the index catches it', async () => {
+        // Both requests read before either wrote: the check saw nothing.
+        await models[Substitution.name].createIndexes();
+        await assign(L1, freeTeacher);
+        const check = jest.spyOn(service as any, 'findSubstituteConflicts').mockResolvedValue([]);
+        try {
+          await expect(assign(L3, freeTeacher)).rejects.toMatchObject({ status: 400, message: busy });
+        } finally {
+          check.mockRestore();
+        }
+        expect(await models[Substitution.name].collection.countDocuments({})).toBe(1);
+      });
+
+      it('frees the period when the cover is handed to somebody else', async () => {
+        await models[Substitution.name].createIndexes();
+        await assign(L1, freeTeacher);
+        await expect(assign(L1, arabicSpecialist)).resolves.toBeDefined();
+
+        // سارة no longer covers period 1, so she can take the other class in it.
+        await expect(assign(L3, freeTeacher)).resolves.toBeDefined();
+      });
+
+      it('still re-saves the same cover', async () => {
+        await models[Substitution.name].createIndexes();
+        await assign(L1, freeTeacher);
+        await expect(assign(L1, freeTeacher)).resolves.toBeDefined();
+        expect(await models[Substitution.name].collection.countDocuments({})).toBe(1);
+      });
+    });
+
     it('gives a teacher only their own cover list', async () => {
       await assign(L1, freeTeacher);
       await assign(L3, arabicSpecialist);

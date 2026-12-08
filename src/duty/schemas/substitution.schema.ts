@@ -38,6 +38,14 @@ export class Substitution extends Document {
   })
   lectureId: Types.ObjectId;
 
+  /**
+   * The lecture's period, copied when the cover is saved, for the index that
+   * keeps a substitute to one cover per period. Covers saved before it
+   * existed have none.
+   */
+  @Prop({ type: Number })
+  slot?: number;
+
   /** null when the slot had no teacher assigned in the first place. */
   @Prop({
     type: MongooseSchema.Types.ObjectId,
@@ -98,3 +106,10 @@ SubstitutionSchema.index(
   { unique: true },
 );
 SubstitutionSchema.index({ schoolId: 1, date: 1, substituteTeacherId: 1 });
+// The index above keys on the lecture, so two different lectures in the same
+// period both fit. This one keys on the period. Partial, because covers saved
+// before `slot` was stored have none, and it builds without a backfill.
+SubstitutionSchema.index(
+  { schoolId: 1, date: 1, substituteTeacherId: 1, slot: 1 },
+  { unique: true, partialFilterExpression: { slot: { $exists: true } } },
+);
