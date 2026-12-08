@@ -11,6 +11,7 @@ import { Term, TermSchema } from '../terms/schemas/term.schema';
 import { Teacher, TeacherSchema } from '../teachers/schemas/teacher.schema';
 import { Admin, AdminSchema } from '../admin/schemas/admin.schema';
 import { TeacherAttendance, TeacherAttendanceSchema } from './schemas/teacher-attendance.schema';
+import { LeaveRequest, LeaveRequestSchema } from '../duty/schemas/leave-request.schema';
 import {
   TeacherAbsenceExcuse,
   TeacherAbsenceExcuseSchema,
@@ -264,6 +265,7 @@ describe('attendance rates: from the database', () => {
       [TeacherAttendance.name, TeacherAttendanceSchema],
       [TeacherAbsenceExcuse.name, TeacherAbsenceExcuseSchema],
       [TeacherAbsenceNotice.name, TeacherAbsenceNoticeSchema],
+      [LeaveRequest.name, LeaveRequestSchema],
     ] as const;
     moduleRef = await Test.createTestingModule({
       imports: [
@@ -296,7 +298,7 @@ describe('attendance rates: from the database', () => {
       m[TeacherAttendance.name],
       m[Teacher.name],
       m[School.name],
-      {} as any,
+      m[LeaveRequest.name],
       m[Admin.name],
       notifications,
       excuses,
@@ -633,6 +635,7 @@ describe('attendance rates: from the database', () => {
         date: '2026-10-04', isWorkingDay: true, dayEnded: false,
         expected: 5, present: 2, onTime: 1, late: 1, latenessNotTracked: 0,
         notCheckedIn: 3, absent: null, absentExcused: null, leftEarly: 0,
+        leftEarlyApproved: 0, leftEarlyUnapproved: 0,
         attendanceRate: 40, punctualityRate: 50,
       });
     });

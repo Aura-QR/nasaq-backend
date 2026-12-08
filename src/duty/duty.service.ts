@@ -25,6 +25,7 @@ import { StaffLeaveRequest } from '../staff-attendance/schemas/staff-leave-reque
 import { Teacher } from '../teachers/schemas/teacher.schema';
 import { Lecture } from '../lectures/schemas/lecture.schema';
 import { TeacherAttendance } from '../teacher-attendance/schemas/teacher-attendance.schema';
+import { syncEarlyLeaveFlags } from '../teacher-attendance/early-leave-approval.util';
 import { Term } from '../terms/schemas/term.schema';
 import { Class } from '../classes/schemas/class.schema';
 import {
@@ -264,6 +265,7 @@ export class DutyService {
 
     const rows: any[] = await this.leaveModel.find({ groupId }).sort({ date: 1 }).lean().exec();
     const label = DutyService.rangeLabel(days);
+    if (byStaff) await this.syncEarlyLeave(teacher._id, days);
 
     try {
       if (byStaff) {
@@ -476,6 +478,7 @@ export class DutyService {
     request.reviewedByName = user?.name ?? user?.email ?? '';
     request.reviewedAt = new Date();
     await request.save();
+    await this.syncEarlyLeave(request.teacherId, [request.date]);
 
     // Otherwise the teacher only finds out by opening a screen they have no
     // reason to open.
@@ -530,6 +533,7 @@ export class DutyService {
         },
       )
       .exec();
+    await this.syncEarlyLeave(request.teacherId, rows.map((r) => r.date));
 
     const label = DutyService.rangeLabel(rows.map((r) => r.date));
     if (dto.status === 'approved' || dto.status === 'rejected') {
@@ -604,6 +608,7 @@ export class DutyService {
     }
 
     await this.leaveModel.deleteMany({ _id: { $in: rows.map((r) => r._id) } }).exec();
+    await this.syncEarlyLeave(request.teacherId, rows.map((r) => r.date));
     const affectedCovers = await this.affectedCovers(
       request.teacherId,
       rows.filter((r) => r.status === 'approved').map((r) => r.date),
@@ -614,6 +619,21 @@ export class DutyService {
       cancelled: rows.map((r) => ({ _id: String(r._id), date: toDateOnly(r.date) })),
       affectedCovers,
     };
+  }
+
+  /**
+   * Brings the «بإذن» flag on these days' attendance records in step with the
+   * leaves, after a leave's status changed. Checking out snapshots it once;
+   * an approval that came after she left would otherwise never reach it.
+   * Never fails the request: the review is saved, and the reports read the
+   * leaves themselves.
+   */
+  private async syncEarlyLeave(teacherId: any, dates: Date[]) {
+    try {
+      await syncEarlyLeaveFlags(this.leaveModel, this.attendanceModel, teacherId, dates);
+    } catch (error: any) {
+      new Logger(DutyService.name).error(`Could not sync the early-leave flag of ${teacherId}: ${error?.message}`);
+    }
   }
 
   /**

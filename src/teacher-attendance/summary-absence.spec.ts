@@ -65,7 +65,9 @@ describe('Absence in the monthly summary', () => {
 
     service = new TeacherAttendanceService(
       attendanceModel as any, teacherModel as any, schoolModel as any,
-      {} as any, {} as any, { notify: jest.fn() } as any,
+      // No approved early leaves on file.
+      { find: () => ({ select: () => ({ lean: () => ({ exec: async () => [] }) }) }) } as any,
+      {} as any, { notify: jest.fn() } as any,
       // No excuses on file: daysAbsent must read exactly as it did before
       // this feature existed, which is what these tests guard.
       { excusedByTeacher: jest.fn().mockResolvedValue(new Map()) } as any,

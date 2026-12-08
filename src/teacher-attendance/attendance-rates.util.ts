@@ -87,6 +87,8 @@ export interface DayCounts {
   late: number;
   latenessNotTracked: number;
   leftEarly: number;
+  /** Of leftEarly, those with an approved early leave (استئذان) that day. */
+  leftEarlyApproved?: number;
   /** Absent teachers with an accepted excuse for the day. */
   absentExcused: number;
 }
@@ -113,6 +115,8 @@ export function daySnapshot(date: string, counts: DayCounts, dayEnded: boolean) 
     absent: dayEnded ? missing : null,
     absentExcused: dayEnded ? counts.absentExcused : null,
     leftEarly: counts.leftEarly,
+    leftEarlyApproved: counts.leftEarlyApproved ?? 0,
+    leftEarlyUnapproved: counts.leftEarly - (counts.leftEarlyApproved ?? 0),
     attendanceRate: rateOf(counts.present, counts.expected),
     punctualityRate: rateOf(onTime, counts.present - counts.latenessNotTracked),
   };
@@ -135,6 +139,8 @@ export function closedDay(date: string) {
     absent: null,
     absentExcused: null,
     leftEarly: null,
+    leftEarlyApproved: null,
+    leftEarlyUnapproved: null,
     attendanceRate: null,
     punctualityRate: null,
   };
