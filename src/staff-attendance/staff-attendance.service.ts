@@ -279,7 +279,9 @@ export class StaffAttendanceService {
       status: true,
       message: 'تم تسجيل حضورك',
       data: {
-        ...(record as any),
+        // The record's fields, not the mongoose document: spreading a
+        // document copies its internals ($__, _doc) and none of its fields.
+        ...(record as any).toObject(),
         /*
          * Ask now, while they are still holding the phone.
          *

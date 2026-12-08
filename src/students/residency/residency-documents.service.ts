@@ -266,10 +266,18 @@ export class ResidencyDocumentsService {
     }
   }
 
-  /** A refused upload must not leave an identity document behind on disk. */
+  /**
+   * A refused upload must not leave an identity document behind on disk.
+   * Synchronous, so the file is gone before the refusal is sent: the async
+   * unlink this replaced was still pending when the caller got its 400.
+   */
   private discard(files: UploadedFile[]) {
     for (const f of files ?? []) {
-      fs.promises.unlink(join(process.cwd(), RESIDENCY_UPLOAD_DIR, f.filename)).catch(() => undefined);
+      try {
+        fs.unlinkSync(join(process.cwd(), RESIDENCY_UPLOAD_DIR, f.filename));
+      } catch {
+        // Already gone, or never written: nothing left behind either way.
+      }
     }
   }
 }
