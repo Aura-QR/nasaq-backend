@@ -220,7 +220,7 @@ export class RemoteLearningStatsService {
     const lectures: any[] = anyDay
       ? await this.lectures
           .find({ ...period.lectureTermFilter, classId: { $in: classOids } })
-          .select('classId teacherId dayOfWeek subjectOfferingId')
+          .select('classId teacherId dayOfWeek subjectOfferingId termId')
           .populate({ path: 'subjectOfferingId', select: 'subjectId', populate: { path: 'subjectId', select: 'isActivity' } })
           .lean()
       : [];
@@ -346,10 +346,18 @@ export class RemoteLearningStatsService {
       lessonsOn.get(l.dayOfWeek)!.push(l);
     }
     const linked = new Set(links.map((k) => `${id(k.lectureId)}|${dayKey(k.date)}`));
+    // A lecture counts only on the days of its own term, when the period is
+    // read term by term (see StatsPeriod.terms).
+    const termOf = new Map(period.terms.map((t) => [t.id, t]));
+    const inItsTerm = (l: any, date: string) => {
+      if (!period.terms.length) return true;
+      const t = termOf.get(id(l.termId));
+      return Boolean(t && t.from <= date && date <= t.to);
+    };
     for (const day of days) {
       for (const l of lessonsOn.get(DAY_NAMES[new Date(`${day.date}T00:00:00Z`).getUTCDay()]) ?? []) {
         const classId = id(l.classId);
-        if (!day.classIds.has(classId)) continue;
+        if (!day.classIds.has(classId) || !inItsTerm(l, day.date)) continue;
         const tid = l.teacherId ? id(l.teacherId) : '';
         const remote = day.remoteClassIds.has(classId);
         const hasLink = remote && (linked.has(`${id(l)}|${day.date}`) || Boolean(meetingUrl.get(tid)));

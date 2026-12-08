@@ -356,6 +356,67 @@ describe('platform statistics', () => {
       });
     });
 
+    describe("each day reads its own term's timetable", () => {
+      const term2 = new Types.ObjectId();
+      // Term 1 (the fixture's, still the active one) ends on `end1`; term 2
+      // starts on 1 December, saved at Riyadh midnight — 21:00 UTC the day
+      // before. Its timetable: Reem teaches class A on Sunday and Tuesday.
+      const twoTerms = async (end1 = '2026-11-30') => {
+        await db().collection('terms').updateOne({ _id: termId }, { $set: { endDate: at(end1) } });
+        await db().collection('terms').insertOne({
+          _id: term2, schoolId, academicYearId: yearId, name: 'الثاني', order: 2, status: 'upcoming',
+          startDate: new Date('2026-11-30T21:00:00Z'), endDate: new Date('2027-01-14T21:00:00Z'),
+        } as any);
+        await db().collection('lectures').insertMany(
+          ['sunday', 'tuesday'].map((dayOfWeek, i) => ({
+            schoolId, termId: term2, subjectOfferingId: offering, classId: classA, teacherId: reem, dayOfWeek, slot: 1 + i,
+          })) as any,
+        );
+      };
+      const names = (d: any) => d.byTeacher.map((t: any) => t.name).sort();
+
+      it('November reads term 1, December term 2, and a period across both splits by day', async () => {
+        await twoTerms();
+        // Five Sundays of term 1, four lessons each.
+        const nov = await stats({ from: '2026-11-01', to: '2026-11-30', scope: 'all' });
+        expect(nov.totals).toMatchObject({ lessons: 20, teachersExpected: 2 });
+        expect(names(nov)).toEqual(['سارة', 'نورة']);
+        // Four Sundays and five Tuesdays of term 2.
+        const dec = await stats({ from: '2026-12-01', to: '2026-12-31', scope: 'all' });
+        expect(dec.totals).toMatchObject({ lessons: 9, teachersExpected: 1, teacherDaysExpected: 9 });
+        expect(names(dec)).toEqual(['ريم']);
+
+        const across = await stats({ from: '2026-11-25', to: '2026-12-05', scope: 'all' });
+        const lessonsOn = Object.fromEntries(across.byDay.filter((x: any) => x.lessons).map((x: any) => [x.date, x.lessons]));
+        expect(lessonsOn).toEqual({ '2026-11-29': 4, '2026-12-01': 1 });
+        expect(across.totals).toMatchObject({ lessons: 5, teachersExpected: 3, teacherDaysExpected: 3 });
+      });
+
+      it('a day between two terms has no lessons and no expected teachers', async () => {
+        await twoTerms('2026-11-26'); // Sunday 29 November falls in the break
+        const d = await stats({ from: '2026-11-22', to: '2026-12-01', scope: 'all' });
+        const day = (date: string) => d.byDay.find((x: any) => x.date === date);
+        expect(day('2026-11-22')).toMatchObject({ lessons: 4, teacherDaysExpected: 2 });
+        expect(day('2026-11-29')).toMatchObject({ lessons: 0, teachersExpected: 0, teacherDaysExpected: 0, teacherDaysAbsentUnexcused: 0 });
+        expect(day('2026-12-01')).toMatchObject({ lessons: 1, teacherDaysExpected: 1 });
+      });
+
+      it("no term overlaps the period: the current term's timetable, as before", async () => {
+        await twoTerms();
+        // A Sunday after both terms: read from term 1, the current one.
+        const d = await stats({ from: '2027-03-07', to: '2027-03-07', scope: 'all' }, new Date('2027-06-01T12:00:00Z'));
+        expect(d.totals).toMatchObject({ lessons: 4, teachersExpected: 2 });
+        expect(names(d)).toEqual(['سارة', 'نورة']);
+      });
+
+      it('a termId request still reads that term on every day', async () => {
+        await twoTerms();
+        const d = await stats({ termId: String(termId), from: '2026-12-01', to: '2026-12-31', scope: 'all' });
+        expect(d.totals).toMatchObject({ lessons: 16 });
+        expect(names(d)).toEqual(['سارة', 'نورة']);
+      });
+    });
+
     it('student attendance: 10 students, 2 days, 3 absences → 85%', async () => {
       await remoteDay(SUN, SUN, [stageA]);
       await remoteDay(NEXT_SUN, NEXT_SUN, [stageA]);
