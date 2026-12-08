@@ -37,6 +37,7 @@ import {
 } from './attendance-rates.util';
 import { currentScope, pickCurrentTerm } from '../terms/current-scope.util';
 import { EARLY_LEAVE_ONLY, LeaveRequest } from '../duty/schemas/leave-request.schema';
+import { approvedEarlyLeaveKeys, earlyLeaveKey } from './early-leave-approval.util';
 import { Teacher } from 'src/teachers/schemas/teacher.schema';
 import { CheckInTeacherAttendanceDto } from './dto/check-in-teacher-attendance.dto';
 import { SubmitLateReasonDto } from './dto/submit-late-reason.dto';
@@ -950,18 +951,7 @@ export class TeacherAttendanceService {
     // a fault.
     // An early leave only: a planned full-day absence on a day she came in
     // anyway does not turn her check-out into a sanctioned early leave.
-    const approvedLeave = await this.leaveRequestModel
-      .findOne({
-        teacherId: record.teacherId,
-        date: record.date,
-        status: 'approved',
-        ...EARLY_LEAVE_ONLY,
-      })
-      .lean()
-      .exec();
-
-    record.earlyLeaveApproved = approvedLeave != null;
-    record.approvedLeaveAt = (approvedLeave as any)?.leaveAt ?? null;
+    await this.applyEarlyLeaveApproval(record);
     record.checkOutMethod = 'location';
     record.checkOutCoordinates = { lat: dto.lat, lng: dto.lng };
     record.checkOutDistanceMeters = distanceMeters;
@@ -986,6 +976,25 @@ export class TeacherAttendanceService {
         verification: record.checkOutVerification,
       },
     };
+  }
+
+  /**
+   * Sets the record's «بإذن» flag from the leaves: an approved early leave for
+   * that day, whenever it was approved. A later approval reaches the record
+   * through DutyService's review paths.
+   */
+  private async applyEarlyLeaveApproval(record: any): Promise<void> {
+    const approvedLeave: any = await this.leaveRequestModel
+      .findOne({
+        teacherId: record.teacherId,
+        date: record.date,
+        status: 'approved',
+        ...EARLY_LEAVE_ONLY,
+      })
+      .lean()
+      .exec();
+    record.earlyLeaveApproved = approvedLeave != null;
+    record.approvedLeaveAt = approvedLeave?.leaveAt ?? null;
   }
 
   /**
@@ -1145,6 +1154,17 @@ export class TeacherAttendanceService {
           totalLateMinutes: { $sum: { $ifNull: ['$lateMinutes', 0] } },
           daysLeftEarly: { $sum: { $cond: [{ $gt: ['$earlyLeaveMinutes', 0] }, 1, 0] } },
           totalEarlyLeaveMinutes: { $sum: { $ifNull: ['$earlyLeaveMinutes', 0] } },
+          // Each early departure, to split «بإذن» from «بدون إذن» against the
+          // leaves below. null for the other days, dropped in memory.
+          earlyDays: {
+            $push: {
+              $cond: [
+                { $gt: ['$earlyLeaveMinutes', 0] },
+                { date: '$date', minutes: '$earlyLeaveMinutes' },
+                null,
+              ],
+            },
+          },
           totalWorkMinutes: { $sum: { $ifNull: ['$workMinutes', 0] } },
           // What the school's schedule says those days should have been. Gives
           // totalWorkMinutes something to be read against — on its own it is a
@@ -1219,6 +1239,7 @@ export class TeacherAttendanceService {
           totalLateMinutes: 1,
           daysLeftEarly: 1,
           totalEarlyLeaveMinutes: 1,
+          earlyDays: 1,
           totalWorkMinutes: 1,
           totalExpectedWorkMinutes: 1,
           daysMissingCheckOut: 1,
@@ -1306,6 +1327,7 @@ export class TeacherAttendanceService {
         totalLateMinutes: 0,
         daysLeftEarly: 0,
         totalEarlyLeaveMinutes: 0,
+        earlyDays: [],
         totalWorkMinutes: 0,
         totalExpectedWorkMinutes: 0,
         daysMissingCheckOut: 0,
@@ -1343,6 +1365,16 @@ export class TeacherAttendanceService {
       this.logger.error(`Could not read absence excuses: ${error?.message}`);
     }
 
+    // «بإذن» is decided from the leaves now, not from the flag stored at
+    // check-out: an approval that came after she left counts, and old records
+    // need no repair. One query for the period.
+    const approvedEarly = await approvedEarlyLeaveKeys(
+      this.leaveRequestModel,
+      normalizeDate(query.dateFrom),
+      normalizeDate(query.dateTo),
+      query.teacherId ? new Types.ObjectId(query.teacherId) : undefined,
+    );
+
     const limit = teacherAbsenceLimitOf(settings);
     const activeIds = new Set((activeTeachers as any[]).map((t) => String(t._id)));
     const labelsOf = (dates: any[] | undefined) =>
@@ -1378,6 +1410,10 @@ export class TeacherAttendanceService {
       // Never negative: a school that shortened its week mid-period can leave
       // more attended days on file than the current schedule has working days,
       // and "-2 days absent" is a number nobody can act on.
+      // Beside daysLeftEarly and totalEarlyLeaveMinutes, never instead of
+      // them: the minutes are the clock; these say whether it was allowed.
+      Object.assign(row, splitEarlyLeave(row.teacherId, row.earlyDays, approvedEarly));
+
       row.workingDays = workingDays;
       row.daysAbsent = Math.max(
         0,
@@ -1437,6 +1473,7 @@ export class TeacherAttendanceService {
       delete row.presentDates;
       delete row.lateDates;
       delete row.untrackedDates;
+      delete row.earlyDays;
     }
 
     rows.sort((a: any, b: any) =>
@@ -1474,6 +1511,10 @@ export class TeacherAttendanceService {
       totalAbsentDays: sum('daysAbsent'),
       totalAbsentExcused: sum('daysAbsentExcused'),
       totalAbsentUnexcused: sum('daysAbsentUnexcused'),
+      totalLeftEarlyApproved: sum('daysLeftEarlyApproved'),
+      totalLeftEarlyUnapproved: sum('daysLeftEarlyUnapproved'),
+      totalEarlyLeaveMinutesApproved: sum('earlyLeaveMinutesApproved'),
+      totalEarlyLeaveMinutesUnapproved: sum('earlyLeaveMinutesUnapproved'),
       perfectAttendanceCount: counted.filter((r) => r.workingDays > 0 && r.daysAbsent === 0)
         .length,
       teacherAbsenceAlertDays: limit,
@@ -1571,6 +1612,10 @@ export class TeacherAttendanceService {
         daysLate: row?.daysLate ?? 0,
         totalLateMinutes: row?.totalLateMinutes ?? 0,
         daysLeftEarly: row?.daysLeftEarly ?? 0,
+        daysLeftEarlyApproved: row?.daysLeftEarlyApproved ?? 0,
+        daysLeftEarlyUnapproved: row?.daysLeftEarlyUnapproved ?? 0,
+        earlyLeaveMinutesApproved: row?.earlyLeaveMinutesApproved ?? 0,
+        earlyLeaveMinutesUnapproved: row?.earlyLeaveMinutesUnapproved ?? 0,
         attendanceRate: row?.attendanceRate ?? null,
         punctualityRate: row?.punctualityRate ?? null,
         teacherAbsenceAlertDays: limit,
@@ -1616,8 +1661,10 @@ export class TeacherAttendanceService {
       late: 0,
       latenessNotTracked: 0,
       leftEarly: 0,
+      leftEarlyApproved: 0,
       absentExcused: 0,
     };
+    const leftEarlyIds: string[] = [];
     const seen = new Set<string>();
     for (const r of records as any[]) {
       const id = String(r.teacherId);
@@ -1627,7 +1674,14 @@ export class TeacherAttendanceService {
       counts.present += 1;
       if (r.lateMinutes === null || r.lateMinutes === undefined) counts.latenessNotTracked += 1;
       else if (r.lateMinutes > 0) counts.late += 1;
-      if (r.earlyLeaveMinutes > 0) counts.leftEarly += 1;
+      if (r.earlyLeaveMinutes > 0) {
+        counts.leftEarly += 1;
+        leftEarlyIds.push(id);
+      }
+    }
+    if (leftEarlyIds.length > 0) {
+      const approved = await approvedEarlyLeaveKeys(this.leaveRequestModel, date, date);
+      counts.leftEarlyApproved = leftEarlyIds.filter((id) => approved.has(earlyLeaveKey(id, date))).length;
     }
 
     if (dayEnded) {
@@ -1765,6 +1819,8 @@ export class TeacherAttendanceService {
         daySchedule?.endTime,
         settings?.timezone,
       );
+      // The flag goes with the minutes, from the leaves as they stand now.
+      await this.applyEarlyLeaveApproval(record);
     }
 
     // Either timestamp moving changes the duration, so this runs after both.
@@ -1793,4 +1849,30 @@ export class TeacherAttendanceService {
       message: 'تم حذف سجل الحضور بنجاح',
     };
   }
+}
+
+/**
+ * A row's early departures split into «بإذن» and «بدون إذن». The two halves
+ * always add up to daysLeftEarly and totalEarlyLeaveMinutes, which come from
+ * the same records.
+ */
+function splitEarlyLeave(teacherId: unknown, earlyDays: any[] | undefined, approved: Set<string>) {
+  const split = {
+    daysLeftEarlyApproved: 0,
+    daysLeftEarlyUnapproved: 0,
+    earlyLeaveMinutesApproved: 0,
+    earlyLeaveMinutesUnapproved: 0,
+  };
+  for (const day of earlyDays ?? []) {
+    if (!day) continue;
+    const minutes = Number(day.minutes) || 0;
+    if (approved.has(earlyLeaveKey(teacherId, day.date))) {
+      split.daysLeftEarlyApproved += 1;
+      split.earlyLeaveMinutesApproved += minutes;
+    } else {
+      split.daysLeftEarlyUnapproved += 1;
+      split.earlyLeaveMinutesUnapproved += minutes;
+    }
+  }
+  return split;
 }
