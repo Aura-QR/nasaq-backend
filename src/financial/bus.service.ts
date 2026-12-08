@@ -43,6 +43,19 @@ export class BusService {
     return record;
   }
 
+  /** Anything ever paid on the bus — a payment entry counts even if voided or refunded. */
+  private hasAnyBusPayment(bus: StudentFinancialRecord['bus']): boolean {
+    return (
+      Number(bus.totalPaid || 0) > 0 ||
+      (bus.installments || []).some(
+        (inst) =>
+          inst.status === PaymentStatus.PAID ||
+          Number(inst.paidAmount || 0) > 0 ||
+          (inst.payments?.length || 0) > 0,
+      )
+    );
+  }
+
   async enroll(studentId: string, dto: EnrollBusDto, academicYearId?: string) {
     this.validateObjectId(studentId, 'الطالب');
     this.validateObjectId(dto.busPlanId, 'خطة الباص');
@@ -56,6 +69,20 @@ export class BusService {
 
     if (record.bus?.enrolled) {
       throw new BadRequestException('الطالب مسجل بالفعل في خدمة الباص — قم بإلغاء التسجيل أولاً');
+    }
+
+    // Unenrolling only switches `enrolled` off; the installments and their
+    // payments stay. Once anything was paid, the section is never replaced —
+    // a fresh plan would wipe the receipts — so the student returns to it.
+    if (record.bus && this.hasAnyBusPayment(record.bus)) {
+      if (String(record.bus.busPlanId) !== String(plan._id)) {
+        throw new BadRequestException(
+          'لا يمكن تسجيل الطالب في خطة باص أخرى بعد سداد دفعة من رسوم الباص — أعد تسجيله في الخطة نفسها',
+        );
+      }
+      record.bus.enrolled = true;
+      await record.save();
+      return { message: 'تمت إعادة تسجيل الطالب في خدمة الباص', data: record.bus };
     }
 
     const { installments, planId } = await this.financialRecordService.resolveInstallments(
@@ -96,16 +123,7 @@ export class BusService {
       throw new NotFoundException('خطة الباص غير موجودة أو غير مفعلة');
     }
 
-    const hasAnyBusPayment =
-      Number(record.bus.totalPaid || 0) > 0 ||
-      (record.bus.installments || []).some(
-        (inst) =>
-          inst.status === PaymentStatus.PAID ||
-          Number(inst.paidAmount || 0) > 0 ||
-          (inst.payments?.length || 0) > 0,
-      );
-
-    if (hasAnyBusPayment) {
+    if (this.hasAnyBusPayment(record.bus)) {
       throw new BadRequestException('لا يمكن تغيير خطة الباص بعد سداد أي دفعة من رسوم الباص');
     }
 
