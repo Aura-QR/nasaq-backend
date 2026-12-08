@@ -67,7 +67,11 @@ describe('platform statistics', () => {
   let lectures: Record<string, Types.ObjectId>;
 
   beforeAll(async () => {
-    await mongoose.connect(URI);
+    // No background index builds: one that finishes after a beforeEach drops
+    // the database lands on the fresh collection, and teachers' unique
+    // {schoolId, email} then refuses the fixtures' teachers, who have no
+    // email. That made the suite fail in a busy full run and pass alone.
+    await mongoose.connect(URI, { autoIndex: false, autoCreate: false });
     model(SubjectOffering.name, SubjectOfferingSchema);
     model(Subject.name, SubjectSchema);
     model(Term.name, TermSchema);
