@@ -759,7 +759,11 @@ export class FinancialRecordService {
             status: record.bus.status,
             installments: mapInstallments(record.bus.installments),
           }
-        : { enrolled: false },
+        // A student taken off the bus keeps what she paid on it: re-enrolling
+        // returns her to the same installments. Without the amount, the
+        // parent's statement hid money the school still holds. No fee: the
+        // apps read a fee as a live subscription.
+        : { enrolled: false, totalPaid: Number(record.bus?.totalPaid) || 0 },
       trips: record.trips.map(trip => ({
         tripId: (trip as any)._id,
         name: trip.name,

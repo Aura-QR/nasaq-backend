@@ -113,6 +113,35 @@ describe('BusService: re-enrolling after a payment', () => {
     expect(await busOf()).toEqual(before);
   });
 
+  it("keeps what was paid on the student's statement while she is off the bus", async () => {
+    const summaryService: any = Object.create(FinancialRecordService.prototype);
+    summaryService.recordModel = records;
+    const summary = () => as<any>(() => summaryService.getSummary(studentId));
+
+    await as(() => service.enroll(studentId, { busPlanId: planA }));
+    await pay200();
+    await as(() => service.unenroll(studentId));
+
+    // Paid, then stopped: the 200 shows, with no fee that would read as a subscription.
+    expect((await summary()).bus).toEqual({ enrolled: false, totalPaid: 200 });
+
+    // Back on the bus: the full section again, the 200 still in it.
+    await as(() => service.enroll(studentId, { busPlanId: planA }));
+    const back = (await summary()).bus;
+    expect(back.enrolled).toBe(true);
+    expect(back.totalPaid).toBe(200);
+    expect(back.remaining).toBe(800);
+  });
+
+  it('shows nothing paid for a student who never took the bus', async () => {
+    const summaryService: any = Object.create(FinancialRecordService.prototype);
+    summaryService.recordModel = records;
+
+    const { bus } = await as<any>(() => summaryService.getSummary(studentId));
+
+    expect(bus).toEqual({ enrolled: false, totalPaid: 0 });
+  });
+
   it('enrols afresh in another plan when nothing was paid', async () => {
     await as(() => service.enroll(studentId, { busPlanId: planA }));
     await as(() => service.unenroll(studentId));
