@@ -131,13 +131,27 @@ export class AdditionalFeeService {
     return { message: 'تم استرجاع الرسوم الإضافية بنجاح', data };
   }
 
+  /**
+   * A fee can be deleted only while nobody has paid anything on it — the same
+   * rule as cancelSale(). Its payments live inside each student's entry, so
+   * pulling a paid entry would erase the money the receipt refers to. A voided
+   * payment is already out of `paidAmount`, so it does not block the delete.
+   */
   async delete(id: string) {
     this.validateObjectId(id);
+    const feeId = new mongoose.Types.ObjectId(id);
+    const paid = await this.recordModel
+      .exists({ additionalFees: { $elemMatch: { additionalFeeId: feeId, paidAmount: { $gt: 0 } } } })
+      .exec();
+    if (paid) {
+      throw new BadRequestException('لا يمكن حذف رسوم سُدِّد منها مبلغ — ألغِ الدفعات أولًا');
+    }
     const data = await this.additionalFeeModel.findByIdAndDelete(id).exec();
     if (!data) throw new NotFoundException('الرسوم الإضافية غير موجودة');
+    // The paidAmount condition keeps an entry paid between the check and here.
     await this.recordModel.updateMany(
       {},
-      { $pull: { additionalFees: { additionalFeeId: new mongoose.Types.ObjectId(id) } } },
+      { $pull: { additionalFees: { additionalFeeId: feeId, paidAmount: { $not: { $gt: 0 } } } } },
     );
     return { message: 'تم حذف الرسوم الإضافية وإزالتها من سجلات الطلاب' };
   }
