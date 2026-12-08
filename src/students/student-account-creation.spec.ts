@@ -45,7 +45,9 @@ describe('StudentsService — the account a new student gets', () => {
   });
 
   beforeAll(async () => {
-    await mongoose.connect(process.env.MONGODB_URI || 'mongodb://localhost:27017/nasaq-test');
+    // Its own database: MONGODB_URI is the developer's .env database when it
+    // is loaded, and this suite creates students and bumps the counter.
+    await mongoose.connect(process.env.TEST_STUDENT_ACCOUNT_MONGODB_URI || 'mongodb://localhost:27017/nasaq-student-account-test');
 
     studentModel = mongoose.models[Student.name] || mongoose.model(Student.name, StudentSchema);
     counterModel = mongoose.models[Counter.name] || mongoose.model(Counter.name, CounterSchema);

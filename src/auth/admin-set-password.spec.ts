@@ -28,6 +28,7 @@ import {
 } from '../platform/schools/schemas/school.schema';
 import { Student, StudentSchema } from '../students/schemas/student.schema';
 import { StudentsController } from '../students/students.controller';
+import { StudentStatisticsService } from '../students/student-statistics.service';
 import { StudentsService } from '../students/students.service';
 import { Subject } from '../subjects/schemas/subject.schema';
 import { TeacherAssignment } from '../teacher-assignments/schemas/teacher-assignment.schema';
@@ -95,6 +96,8 @@ describe('Admin-set student and teacher passwords (integration)', () => {
         // These collaborators belong to unrelated student/teacher operations.
         { provide: FinancialRecordService, useValue: {} },
         { provide: BusService, useValue: {} },
+        // GET /students/statistics; its own suite covers it.
+        { provide: StudentStatisticsService, useValue: {} },
         // Setting a password now also sends it over WhatsApp; the queue itself
         // is covered in messaging/credentials-delivery.spec.ts.
         { provide: CredentialsDeliveryService, useValue: credentialsDelivery },
@@ -316,7 +319,13 @@ describe('Admin-set student and teacher passwords (integration)', () => {
       await assertStoredPassword('ManagerPassword123');
     });
 
-    it.each([Role.TEACHER, Role.STUDENT, Role.SUPERVISOR])(
+    // The principal (مدير المدرسة) may set passwords too, since 9d9246a.
+    it('allows the principal (SUPERVISOR)', async () => {
+      await reset({ password: 'PrincipalPassword123' }, Role.SUPERVISOR).expect(200);
+      await assertStoredPassword('PrincipalPassword123');
+    });
+
+    it.each([Role.TEACHER, Role.STUDENT])(
       'denies %s even with wildcard permissions',
       async (callerRole) => {
         await reset({ password: 'Forbidden123' }, callerRole).expect(403);
@@ -383,6 +392,7 @@ describe('Admin-set student and teacher passwords (integration)', () => {
           : TeachersController.prototype.setAdminPassword;
       expect(Reflect.getMetadata(ROLES_KEY, handler)).toEqual([
         Role.OWNER,
+        Role.SUPERVISOR,
         Role.MANAGER,
         Role.SUPER_ADMIN,
       ]);

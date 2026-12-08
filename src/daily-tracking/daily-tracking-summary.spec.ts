@@ -109,11 +109,15 @@ describe('daily tracking summary', () => {
       expect(conds).toContain('schoolId');
     });
 
-    it('treats no absence row as present', async () => {
+    it('treats no absence row as present, unless she left early on leave', async () => {
       const service = buildService();
       await run(service);
-      const added = pipeline.find((s) => s.$addFields)?.$addFields;
-      expect(added.present).toEqual({ $eq: [{ $size: '$absence' }, 0] });
+      // An earlier $addFields sets `onLeave` (6f342e9); this is the one that
+      // decides presence.
+      const added = pipeline.find((s) => s.$addFields?.present)?.$addFields;
+      expect(added.present).toEqual({
+        $and: [{ $eq: [{ $size: '$absence' }, 0] }, { $not: ['$onLeave'] }],
+      });
     });
   });
 
@@ -184,8 +188,12 @@ describe('daily tracking summary', () => {
     it('reports absences as the remainder of the tracked periods', async () => {
       const service = buildService();
       await run(service);
-      expect(stage('$project').absentCount)
-        .toEqual({ $subtract: ['$totalLectures', '$presentCount'] });
+      // A period she missed on an approved early leave is neither present
+      // nor absent: it is counted apart, in onLeaveCount.
+      expect(stage('$project').absentCount).toEqual({
+        $subtract: ['$totalLectures', { $add: ['$presentCount', '$onLeaveCount'] }],
+      });
+      expect(stage('$project').onLeaveCount).toBe(1);
     });
 
     it('returns the three quiz states as one object', async () => {

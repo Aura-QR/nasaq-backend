@@ -101,7 +101,10 @@ describe('student early leave (استئذان)', () => {
     ] as const;
     moduleRef = await Test.createTestingModule({
       imports: [
-        MongooseModule.forRoot(URI),
+        // No autoIndex: the background build of students' unique
+        // { schoolId, email } index raced the email-less fixtures and failed
+        // this suite under load. The one index it needs is synced below.
+        MongooseModule.forRoot(URI, { autoIndex: false }),
         MongooseModule.forFeature(models.map(([name, schema]) => ({ name, schema }))),
       ],
       controllers: [AttendanceController],

@@ -8,6 +8,7 @@ import { PreparationContentModule } from './preparation-content.module';
 import { PreparationContentService } from './preparation-content.service';
 import { PreparationService } from './preparation.service';
 import { LessonContentService } from './lesson-content.service';
+import { PreparationStatsService } from './preparation-stats.service';
 import { ExamsModule } from '../exams/exams.module';
 import { PreparationController } from './preparation.controller';
 import { CurriculumModule } from '../curriculum/curriculum.module';
@@ -136,6 +137,8 @@ describe('Structured preparation integration', () => {
         // The controller gained POST /:id/generate. Nothing here exercises it
         // — the service has its own suite — but Nest resolves the constructor.
         LessonContentService,
+        // GET /preparation/stats. Not exercised here either; Nest resolves it.
+        PreparationStatsService,
         { provide: APP_GUARD, useValue: fakeAuth },
         { provide: APP_GUARD, useClass: TenantGuard },
         { provide: APP_GUARD, useClass: RolesGuard },
@@ -482,9 +485,15 @@ describe('Structured preparation integration', () => {
         'strategiesOther',
         'reviewNote',
         'submittedBy',
-        'resources',
       ])
         expect(response.body).not.toHaveProperty(key);
+      // The lesson's homework and quizzes reach the student (a2647aa), with
+      // only what a student may see: never an exam's questions or answers.
+      expect(response.body.resources.length).toBeGreaterThan(0);
+      for (const resource of response.body.resources)
+        expect(Object.keys(resource).sort()).toEqual(
+          ['_id', 'description', 'dueAt', 'examId', 'projectId', 'startAt', 'title', 'totalGrade', 'type'],
+        );
       expect(response.body.lessonId).toBe(lessonId);
     }
     const list = await http('get', '/preparation', 'student').expect(200);
@@ -512,6 +521,12 @@ describe('Structured preparation integration', () => {
       404,
     );
     await asA(() => content.submit(id, users.teacher));
+    // Her own classId counts too (50e00af), so for this step she sits
+    // elsewhere: only the withdrawn enrolment ties her to the class.
+    await model('Student').collection.updateOne(
+      { _id: studentId },
+      { $set: { classId: new Types.ObjectId() } },
+    );
     await insert('Enrollment', {
       studentId,
       classId,
@@ -522,6 +537,10 @@ describe('Structured preparation integration', () => {
       404,
     );
     await model('Enrollment').collection.deleteMany({});
+    await model('Student').collection.updateOne(
+      { _id: studentId },
+      { $set: { classId } },
+    );
     await model('Preparation').collection.updateOne(
       { _id: new Types.ObjectId(id) },
       { $set: { classId: new Types.ObjectId() } },

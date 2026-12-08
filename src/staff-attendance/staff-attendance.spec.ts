@@ -348,6 +348,8 @@ describe('Staff attendance HTTP integration (isolated local MongoDB)', () => {
     for (const staff of result.body.data)
       expect(Object.keys(staff).sort()).toEqual([
         'email',
+        // «حارس», «سائق»: what the screen shows under the name (1667c20).
+        'jobLabel',
         'name',
         'role',
         'staffId',
@@ -627,10 +629,13 @@ describe('Staff attendance HTTP integration (isolated local MongoDB)', () => {
       .set('X-School-Id', String(otherSchoolId))
       .expect(200);
     expect(list.body.data).toEqual([]);
+    // This school's own staff are listed, absent (dd716ce); the other
+    // school's manager and her record are not, and count for nobody here.
     const summary = await owner()
       .get('/staff-attendance/summary?dateFrom=2025-01-01&dateTo=2025-01-31')
       .expect(200);
-    expect(summary.body.totalStaff).toBe(0);
+    expect(summary.body.data.map((r: any) => r.staffId)).not.toContain(String(otherManagerId));
+    for (const row of summary.body.data) expect(row.daysPresent).toBe(0);
     await owner()
       .patch(`/staff-attendance/${record.body.data._id}`)
       .send({ notes: 'blocked' })
@@ -678,10 +683,12 @@ describe('Staff attendance HTTP integration (isolated local MongoDB)', () => {
     const report = await api('OWNER', ownerId)
       .get('/staff-attendance/summary?dateFrom=2025-01-01&dateTo=2025-01-31')
       .expect(200);
-    expect(report.body).toMatchObject({
-      totalStaff: 1,
-      data: [
-        {
+    // The deleted manager keeps her history; the supervisor, with no
+    // records, is listed as absent (dd716ce).
+    expect(report.body.totalStaff).toBe(2);
+    expect(report.body.data).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
           staffId: String(managerId),
           name: 'المدير',
           daysPresent: 2,
@@ -692,9 +699,10 @@ describe('Staff attendance HTTP integration (isolated local MongoDB)', () => {
           totalWorkMinutes: 345,
           totalExpectedWorkMinutes: 780,
           daysMissingCheckOut: 1,
-        },
-      ],
-    });
+        }),
+        expect.objectContaining({ staffId: String(supervisorId), daysPresent: 0 }),
+      ]),
+    );
   });
 
   it('marks manual correction of a location record accurately and rejects reversed times without saving', async () => {
