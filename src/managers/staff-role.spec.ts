@@ -100,10 +100,10 @@ describe('what reaches a STAFF account', () => {
 });
 
 describe('staff attendance for a STAFF account', () => {
-  const controller = fs.readFileSync(
-    path.join(SRC, 'staff-attendance/staff-attendance.controller.ts'),
-    'utf8',
-  );
+  // LF whatever the checkout: the class-default match below expects '\n'.
+  const controller = fs
+    .readFileSync(path.join(SRC, 'staff-attendance/staff-attendance.controller.ts'), 'utf8')
+    .replace(/\r\n/g, '\n');
 
   /** method + route -> the @Roles line just above it (or the class default). */
   const rolesOf = (decorator: string) => {

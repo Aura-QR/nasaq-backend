@@ -90,7 +90,9 @@ function controllerFiles(dir: string): string[] {
 
 /** Decorators attached to a route: everything between it and the one before. */
 function routesOf(file: string) {
-  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  // \r?\n: on a CRLF checkout `(.*)$` below cannot get past the \r, and the
+  // sweep silently found no routes at all.
+  const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
   const classIndex = lines.findIndex((l) => l.startsWith('export class'));
   const classHeader = lines.slice(0, classIndex).join('\n');
   const classGuarded =

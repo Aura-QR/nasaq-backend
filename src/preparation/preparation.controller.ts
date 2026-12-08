@@ -283,6 +283,7 @@ export class PreparationController {
   })
   @Get('stats')
   @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR, Role.SUPER_ADMIN)
+  @CheckAbilities({ action: 'read', subject: 'Preparation' })
   stats(@Query() query: PreparationStatsQueryDto) {
     return this.statsService.stats(query);
   }

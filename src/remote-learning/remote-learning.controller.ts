@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger'
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AbilitiesGuard } from '../casl/guards/abilities.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
+import { CheckAbilities } from '../casl/decorators/check-abilities.decorator';
 import { Role } from '../auth/enums/role.enum';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { MongoIdPipe } from '../common/pipes/mongo-id.pipe';
@@ -23,6 +24,8 @@ export class RemoteLearningController {
 
   @Get('days')
   @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR, Role.SUPER_ADMIN)
+  // Remote learning is how the timetable's lessons are delivered: the lectures permission.
+  @CheckAbilities({ action: 'read', subject: 'Lecture' })
   @ApiOperation({ summary: 'Remote days declared by the school' })
   listDays() {
     return this.service.listDays();
@@ -30,6 +33,7 @@ export class RemoteLearningController {
 
   @Post('days')
   @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR, Role.SUPER_ADMIN)
+  @CheckAbilities({ action: 'create', subject: 'Lecture' })
   @ApiOperation({ summary: 'Declare remote days (whole school or some stages); notifies students and teachers' })
   createDay(@Body() dto: CreateRemoteDayDto, @CurrentUser() user: any) {
     return this.service.createDay(dto, user);
@@ -37,6 +41,7 @@ export class RemoteLearningController {
 
   @Delete('days/:id')
   @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR, Role.SUPER_ADMIN)
+  @CheckAbilities({ action: 'delete', subject: 'Lecture' })
   @ApiOperation({ summary: 'Cancel remote days' })
   deleteDay(@Param('id', MongoIdPipe) id: string) {
     return this.service.deleteDay(id);
@@ -44,6 +49,7 @@ export class RemoteLearningController {
 
   @Get('day-plan')
   @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR, Role.SUPER_ADMIN)
+  @CheckAbilities({ action: 'read', subject: 'Lecture' })
   @ApiOperation({ summary: "A remote day's lessons for every class, with links (to check and to send to class groups)" })
   @ApiQuery({ name: 'date', required: false })
   dayPlan(@Query('date') date?: string) {
@@ -52,6 +58,7 @@ export class RemoteLearningController {
 
   @Get('stats')
   @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR, Role.SUPER_ADMIN)
+  @CheckAbilities({ action: 'read', subject: 'Lecture' })
   @ApiOperation({
     summary: 'Platform statistics over a period: lessons, links, teacher check-ins, student attendance and interaction',
     description: 'scope=remote (default): remote days and the classes they cover; scope=all: every working day and class. At most 200 days.',
@@ -62,6 +69,7 @@ export class RemoteLearningController {
 
   @Get('teachers')
   @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR, Role.SUPER_ADMIN)
+  @CheckAbilities({ action: 'read', subject: 'Lecture' })
   @ApiOperation({ summary: "Teachers' standing meeting links" })
   teacherLinks() {
     return this.service.teacherLinks();
@@ -69,6 +77,7 @@ export class RemoteLearningController {
 
   @Put('teachers/:id/meeting-url')
   @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR, Role.SUPER_ADMIN)
+  @CheckAbilities({ action: 'update', subject: 'Lecture' })
   @ApiOperation({ summary: "Set a teacher's standing meeting link" })
   setTeacherLink(@Param('id', MongoIdPipe) id: string, @Body() dto: MeetingUrlDto) {
     return this.service.setTeacherMeetingUrl(id, dto.meetingUrl);

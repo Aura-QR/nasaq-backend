@@ -4,10 +4,15 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AbilitiesGuard } from '../casl/guards/abilities.guard';
 import { CheckAbilities } from '../casl/decorators/check-abilities.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { Roles } from '../auth/decorators/roles.decorator';
+import { Role } from '../auth/enums/role.enum';
 import { FeeItemService } from './fee-item.service';
 import { CreateFeeItemDto, SellFeeItemDto, UpdateFeeItemDto } from './dto/fee-item.dto';
 
 @Controller('financial/fee-items')
+// The roles that can hold the financial permission at all; the ability check
+// on each route decides within them.
+@Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR, Role.SUPER_ADMIN)
 @UseGuards(JwtAuthGuard, AbilitiesGuard)
 @ApiTags('Financial - Priced Items')
 @ApiBearerAuth()

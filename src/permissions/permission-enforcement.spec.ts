@@ -71,6 +71,7 @@ const NO_ABILITY_BY_DESIGN: Record<string, string> = {
   'StaffAttendanceController.checkIn': 'self check-in by location',
   'StaffAttendanceController.checkOut': 'self check-out by location',
   'StaffAttendanceController.getMine': 'own history',
+  'StaffAttendanceController.returnFromLeave': 'own return from her own استئذان, like check-in and check-out',
   'StaffAttendanceController.detectIp': 'reads the caller\'s own IP; changes nothing',
   // One's own lateness, leave and absence. Acting on anybody else's is
   // checked against StaffAttendance in the service (managesStaff, the
