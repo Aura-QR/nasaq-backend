@@ -160,7 +160,9 @@ describe('platform statistics', () => {
 
   const remoteDay = (startDate: string, endDate = startDate, stageIds: Types.ObjectId[] = []) =>
     db().collection('remote_days').insertOne({ schoolId, startDate: at(startDate), endDate: at(endDate), stageIds } as any);
-  const stats = (q: any) => asTenant(() => remote.stats(q, user)).then((r: any) => r.data);
+  // Read long after every fixture date, so no test depends on the real date.
+  const LATER = new Date('2027-03-01T12:00:00Z');
+  const stats = (q: any, now = LATER) => asTenant(() => remote.stats(q, user, { now })).then((r: any) => r.data);
 
   describe('GET /remote-learning/stats', () => {
     it('remote scope: only the remote days, and only the classes they cover', async () => {
@@ -308,6 +310,49 @@ describe('platform statistics', () => {
         }
         const d = await stats({ from: SUN, to: NEXT_SUN });
         expect(d.totals).toMatchObject({ teacherDaysExpected: 4, teacherDaysCheckedIn: 2, teacherDaysAbsentExcused: 2, teacherDaysAbsentUnexcused: 0 });
+      });
+    });
+
+    describe('only days that have ended', () => {
+      const MON = '2026-11-09';
+      // Sunday's school day ends at 13:00 Riyadh, 10:00 UTC.
+      const endsAt13 = () =>
+        db().collection('schools').updateOne(
+          { _id: schoolId },
+          { $push: { 'settings.workSchedule': { day: 'sunday', isWorkingDay: true, startTime: '07:00', endTime: '13:00' } } } as any,
+        );
+      const sumHolds = (d: any) => {
+        for (const t of [d.totals, ...d.byDay]) {
+          expect(t.teacherDaysCheckedIn + t.teacherDaysAbsentExcused + t.teacherDaysAbsentUnexcused).toBe(t.teacherDaysExpected);
+        }
+        for (const t of d.byTeacher) expect(t.daysCheckedIn + t.daysAbsentExcused + t.daysAbsentUnexcused).toBe(t.daysExpected);
+      };
+
+      it('before the school day ends, today is not in the report, nor the days after it', async () => {
+        await endsAt13();
+        const d = await stats({ from: SUN, to: MON, scope: 'all' }, new Date(`${SUN}T06:00:00Z`)); // 09:00 Riyadh
+        expect(d).toMatchObject({ from: SUN, to: MON, days: 0, countedTo: null, byDay: [], byClass: [], byTeacher: [] });
+        expect(d.totals).toMatchObject({ lessons: 0, teacherDaysExpected: 0, teacherDaysAbsentUnexcused: 0, studentDays: 0 });
+        sumHolds(d);
+      });
+
+      it('after the end time, today counts and tomorrow does not', async () => {
+        await endsAt13();
+        await db().collection('teacherAttendance').insertOne({ schoolId, teacherId: sara, date: at(SUN), checkInAt: new Date(`${SUN}T05:00:00Z`), method: 'location' } as any);
+        const d = await stats({ from: SUN, to: MON, scope: 'all' }, new Date(`${SUN}T11:00:00Z`)); // 14:00 Riyadh
+        expect(d).toMatchObject({ days: 1, countedTo: SUN });
+        expect(d.byDay.map((x: any) => x.date)).toEqual([SUN]);
+        // Sara checked in; Noura did not and is absent without a reason.
+        expect(d.totals).toMatchObject({ lessons: 4, teacherDaysExpected: 2, teacherDaysCheckedIn: 1, teacherDaysAbsentExcused: 0, teacherDaysAbsentUnexcused: 1 });
+        expect(d.byTeacher.find((t: any) => t.name === 'نورة')).toMatchObject({ daysExpected: 1, daysAbsentUnexcused: 1 });
+        sumHolds(d);
+      });
+
+      it('a period entirely in the future: the empty shape, not an error', async () => {
+        await remoteDay(NEXT_SUN, '2026-11-19');
+        const d = await stats({ from: NEXT_SUN, to: '2026-11-19' }, new Date(`${SUN}T11:00:00Z`));
+        expect(d).toMatchObject({ days: 0, countedTo: null, byDay: [], byClass: [], byTeacher: [] });
+        expect(d.totals).toMatchObject({ lessons: 0, lessonsWithLink: null, teacherDaysExpected: 0, teacherDaysAbsentUnexcused: 0, studentAttendanceRate: null });
       });
     });
 

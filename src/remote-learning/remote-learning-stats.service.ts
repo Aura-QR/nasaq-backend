@@ -21,6 +21,7 @@ import { ExamResult } from '../exams/schemas/exam-result.schema';
 import { workingDatesBetween } from '../attendance/attendance.utils';
 import { rateOf } from '../teacher-attendance/attendance-rates.util';
 import { isActivityLecture } from '../subjects/activity.util';
+import { countableDay } from '../teacher-attendance/teacher-presence.util';
 import {
   StatsPeriod,
   dayBounds,
@@ -194,7 +195,8 @@ export class RemoteLearningStatsService {
     return out;
   }
 
-  async stats(query: RemoteStatsQueryDto, user: any) {
+  /** `opts.now`: the moment the report is read at, for tests. */
+  async stats(query: RemoteStatsQueryDto, user: any, opts: { now?: Date } = {}) {
     const scope = query.scope === 'all' ? 'all' : 'remote';
     const period = await resolveStatsPeriod(this.lectures.db, query);
     const [settings, classes, remoteRows] = await Promise.all([
@@ -202,7 +204,13 @@ export class RemoteLearningStatsService {
       this.classesInScope(period, query.stageId),
       this.days.find({ startDate: { $lte: period.to }, endDate: { $gte: period.from } }).lean() as Promise<any[]>,
     ]);
-    const days = this.scopeDays(period, settings, scope, classes, remoteRows);
+    // Only the days that have ended, by the rule «حضور المعلمين» uses: today
+    // once the school day is over, never a day after it. Otherwise at 09:00
+    // every teacher not yet checked in, and every day left in the term, would
+    // count as an unexcused absence, and lessons never taught as lessons.
+    // Every figure below is built from `days`, so they all follow.
+    const isCountable = countableDay(settings, opts.now);
+    const days = this.scopeDays(period, settings, scope, classes, remoteRows).filter((d) => isCountable(d.date));
     const dayOf = new Map(days.map((d) => [d.date, d]));
     const inScope = (classId: string, date: string) => Boolean(dayOf.get(date)?.classIds.has(classId));
     const classOids = classes.map((c) => new Types.ObjectId(c.id));
@@ -474,6 +482,8 @@ export class RemoteLearningStatsService {
         to: dayKey(period.to),
         scope,
         days: days.length,
+        // The last day included; null when none has ended yet.
+        countedTo: days.length ? days[days.length - 1].date : null,
         totals: total.out(anyRemote),
         byDay: days.map((d) => ({ date: d.date, remote: d.remote, ...byDay.get(d.date)!.out(d.remote) })),
         byClass: [...byClass.values()]

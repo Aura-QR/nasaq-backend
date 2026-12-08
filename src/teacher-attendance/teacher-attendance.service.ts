@@ -18,6 +18,7 @@ import { PermissionsService } from '../permissions/permissions.service';
 import { adminsWhoCanRead } from '../notifications/admin-audience';
 import { TeacherAbsenceExcuseService } from './teacher-absence-excuse.service';
 import {
+  countableDay,
   dayLabel,
   schoolDayHasEnded,
   schoolNow,
@@ -1253,13 +1254,9 @@ export class TeacherAttendanceService {
      * happened. A day joins the period when the school day ends, the same
      * moment the teacher is first asked about it.
      */
-    const clock = schoolNow(settings?.timezone, opts.now);
-    const todayEnded = schoolDayHasEnded(
-      resolveDaySchedule(settings, clock.date).endTime,
-      clock.minutes,
-    );
-    const isCountable = (key: string) =>
-      key < clock.label || (key === clock.label && todayEnded);
+    const now = opts.now ?? new Date();
+    const clock = schoolNow(settings?.timezone, now);
+    const isCountable = countableDay(settings, now);
     const scheduledDates = workingDatesBetween(
       settings,
       normalizeDate(query.dateFrom),

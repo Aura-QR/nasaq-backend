@@ -1,3 +1,5 @@
+import { resolveDaySchedule } from '../attendance/attendance.utils';
+
 /**
  * Is a teacher expected at school on a given day, and has that day ended?
  *
@@ -70,6 +72,20 @@ export function schoolNow(timezone?: string | null, now: Date = new Date()) {
     date: new Date(`${label}T00:00:00.000Z`),
     minutes: Number(get('hour')) * 60 + Number(get('minute')),
   };
+}
+
+/**
+ * Which days a report may count, as of `now`: the days before today, and
+ * today once the school day has ended. The days after today never count.
+ *
+ * A teacher with no check-in at 09:00 is not absent yet, and nobody can check
+ * in on a day that has not happened. «حضور المعلمين» and the platform
+ * statistics both go through here, so they agree on which days are in.
+ */
+export function countableDay(settings: any, now: Date = new Date()): (key: string) => boolean {
+  const clock = schoolNow(settings?.timezone, now);
+  const todayEnded = schoolDayHasEnded(resolveDaySchedule(settings, clock.date).endTime, clock.minutes);
+  return (key: string) => key < clock.label || (key === clock.label && todayEnded);
 }
 
 /** "13:10" → 790. null for anything that is not HH:mm. */
