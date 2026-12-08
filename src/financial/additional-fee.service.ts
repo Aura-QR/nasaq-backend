@@ -7,6 +7,7 @@ import { StudentFinancialRecord } from './schemas/student-financial-record.schem
 import { Student } from '../students/schemas/student.schema';
 import { Class } from '../classes/schemas/class.schema';
 import { CreateAdditionalFeeDto } from './dto/create-additional-fee.dto';
+import { currentScope } from '../terms/current-scope.util';
 
 @Injectable()
 export class AdditionalFeeService {
@@ -20,6 +21,35 @@ export class AdditionalFeeService {
   private validateObjectId(id: string, name = 'المعرف'): void {
     if (!mongoose.Types.ObjectId.isValid(id)) {
       throw new BadRequestException(`صيغة ${name} غير صحيحة`);
+    }
+  }
+
+  /**
+   * The students a fee reaches, and the one academic year it belongs to.
+   *
+   * A student has one financial record per year, so pushing by studentId
+   * alone put this year's fee on last year's record too — a debt that never
+   * existed. The year comes from the target: a class's own year, the named
+   * year, or else the school's current year. The web sends no year.
+   */
+  private async resolveTarget(
+    dto: CreateAdditionalFeeDto,
+  ): Promise<{ studentIds: mongoose.Types.ObjectId[]; academicYearId: mongoose.Types.ObjectId }> {
+    // Validates the target and 404s a missing student or class.
+    const studentIds = await this.getAffectedStudentIds(dto);
+
+    switch (dto.targetType) {
+      case AdditionalFeeTarget.CLASS: {
+        const cls: any = await this.classModel.findById(dto.targetId).select('academicYearId').lean().exec();
+        return { studentIds, academicYearId: new mongoose.Types.ObjectId(String(cls.academicYearId)) };
+      }
+      case AdditionalFeeTarget.ACADEMIC_YEAR:
+        return { studentIds, academicYearId: new mongoose.Types.ObjectId(dto.targetId || dto.targetAcademicYear) };
+      default: {
+        const { yearId } = await currentScope(this.classModel.db);
+        if (!yearId) throw new BadRequestException('لا يوجد عام دراسي حالي');
+        return { studentIds, academicYearId: yearId };
+      }
     }
   }
 
@@ -80,7 +110,7 @@ export class AdditionalFeeService {
       throw new BadRequestException(`رسوم إضافية باسم "${dto.name}" موجودة مسبقاً — استخدم اسماً مختلفاً`);
     }
 
-    const studentIds = await this.getAffectedStudentIds(dto);
+    const { studentIds, academicYearId } = await this.resolveTarget(dto);
     if (studentIds.length === 0) throw new BadRequestException('لا يوجد طلاب في النطاق المحدد');
 
     const targetIdObj = (dto.targetId && mongoose.Types.ObjectId.isValid(dto.targetId))
@@ -90,6 +120,7 @@ export class AdditionalFeeService {
     const fee = await this.additionalFeeModel.create({
       ...dto,
       targetId: targetIdObj,
+      academicYearId,
       createdBy: new mongoose.Types.ObjectId(adminId),
     });
 
@@ -103,18 +134,24 @@ export class AdditionalFeeService {
       payments: [],
     };
 
+    let modifiedCount: number;
     try {
-      await this.recordModel.updateMany(
-        { studentId: { $in: studentIds } },
+      ({ modifiedCount } = await this.recordModel.updateMany(
+        { studentId: { $in: studentIds }, academicYearId },
         { $push: { additionalFees: entry } },
-      );
+      ));
     } catch (err) {
       await this.additionalFeeModel.findByIdAndDelete(fee._id).exec();
       throw err;
     }
 
+    if (modifiedCount === 0) {
+      await this.additionalFeeModel.findByIdAndDelete(fee._id).exec();
+      throw new BadRequestException('لا يوجد طلاب لهم سجل مالي في هذا العام الدراسي');
+    }
+
     return {
-      message: `تم إنشاء الرسوم الإضافية وإضافتها لـ ${studentIds.length} طالب`,
+      message: `تم إنشاء الرسوم الإضافية وإضافتها لـ ${modifiedCount} طالب`,
       data: fee,
     };
   }

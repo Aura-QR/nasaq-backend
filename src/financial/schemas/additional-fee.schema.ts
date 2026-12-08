@@ -28,6 +28,13 @@ export class AdditionalFee extends Document {
   @Prop({ type: mongoose.Schema.Types.ObjectId, default: null })
   targetId: mongoose.Types.ObjectId | null;
 
+  /**
+   * The academic year the fee belongs to: only that year's financial records
+   * get it. Fees created before this field existed have none.
+   */
+  @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'AcademicYear', default: null })
+  academicYearId: mongoose.Types.ObjectId | null;
+
   @Prop({ type: mongoose.Schema.Types.ObjectId, ref: 'AcademicYear', default: null })
   targetAcademicYearId: mongoose.Types.ObjectId | null;
 

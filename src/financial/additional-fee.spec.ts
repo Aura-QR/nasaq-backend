@@ -6,7 +6,7 @@ import { StudentSchema } from '../students/schemas/student.schema';
 import { TermSchema } from '../terms/schemas/term.schema';
 import { tenantLocalStorage } from '../tenancy/tenant-storage';
 import { AdditionalFeeService } from './additional-fee.service';
-import { AdditionalFeeSchema } from './schemas/additional-fee.schema';
+import { AdditionalFeeSchema, AdditionalFeeTarget } from './schemas/additional-fee.schema';
 import { StudentFinancialRecordSchema } from './schemas/student-financial-record.schema';
 
 /**
@@ -32,6 +32,7 @@ describe('AdditionalFeeService', () => {
   const as = <T>(fn: () => Promise<T>) =>
     tenantLocalStorage.run({ schoolId: String(schoolId), isAdminContext: false }, fn);
 
+  const lastYear = new mongoose.Types.ObjectId();
   const thisYear = new mongoose.Types.ObjectId();
 
   /** A student's record for a year, with whatever additional-fee entries it carries. */
@@ -67,7 +68,7 @@ describe('AdditionalFeeService', () => {
     ...extra,
   });
 
-  const entriesOf = async (feeId: mongoose.Types.ObjectId) => {
+  const entriesOf = async (feeId: unknown) => {
     const all = await records.collection.find({ schoolId }).toArray();
     return all.flatMap((r: any) =>
       (r.additionalFees ?? [])
@@ -153,6 +154,90 @@ describe('AdditionalFeeService', () => {
 
       expect(await fees.collection.countDocuments({ _id: feeId })).toBe(0);
       expect(await entriesOf(feeId)).toHaveLength(0);
+    });
+  });
+
+  describe('create', () => {
+    const classId = new mongoose.Types.ObjectId();
+
+    /** Last year archived, this year active; a class of this year. */
+    const seedYears = async ({ active = true } = {}) => {
+      await years.collection.insertMany([
+        { _id: lastYear, schoolId, name: '1447', status: 'archived' },
+        { _id: thisYear, schoolId, name: '1448', status: active ? 'active' : 'archived' },
+      ]);
+      await classes.collection.insertOne({ _id: classId, schoolId, name: '3/1', academicYearId: thisYear });
+    };
+
+    const student = async () => {
+      const _id = new mongoose.Types.ObjectId();
+      await students.collection.insertOne({ _id, schoolId, name: 'سارة', classId });
+      return _id;
+    };
+
+    const create = (dto: any) =>
+      as(() => service.create({ name: 'رسوم الرحلة', amount: 100, ...dto }, adminId));
+
+    it('puts a class fee on the class year only, not on last year', async () => {
+      await seedYears();
+      const sara = await student();
+      await recordFor(sara, lastYear);
+      await recordFor(sara, thisYear);
+
+      const res = await create({ targetType: AdditionalFeeTarget.CLASS, targetId: String(classId) });
+
+      const got = await entriesOf(res.data._id);
+      expect(got.map((e: any) => String(e.academicYearId))).toEqual([String(thisYear)]);
+      expect(String(res.data.academicYearId)).toBe(String(thisYear));
+    });
+
+    it('puts a student fee on the current year only', async () => {
+      await seedYears();
+      const sara = await student();
+      await recordFor(sara, lastYear);
+      await recordFor(sara, thisYear);
+
+      const res = await create({ targetType: AdditionalFeeTarget.STUDENT, targetId: String(sara) });
+
+      const got = await entriesOf(res.data._id);
+      expect(got.map((e: any) => String(e.academicYearId))).toEqual([String(thisYear)]);
+    });
+
+    it('counts the records it changed in the message', async () => {
+      await seedYears();
+      const [a, b, c] = [await student(), await student(), await student()];
+      await recordFor(a, thisYear);
+      await recordFor(b, thisYear);
+      await recordFor(c, lastYear); // no record this year
+
+      const res = await create({ targetType: AdditionalFeeTarget.CLASS, targetId: String(classId) });
+
+      expect(await entriesOf(res.data._id)).toHaveLength(2);
+      expect(res.message).toBe('تم إنشاء الرسوم الإضافية وإضافتها لـ 2 طالب');
+    });
+
+    it('refuses, and keeps no fee, when nobody has a record in that year', async () => {
+      await seedYears();
+      const sara = await student();
+      await recordFor(sara, lastYear);
+
+      await expect(
+        create({ targetType: AdditionalFeeTarget.CLASS, targetId: String(classId) }),
+      ).rejects.toThrow(new BadRequestException('لا يوجد طلاب لهم سجل مالي في هذا العام الدراسي'));
+      expect(await fees.collection.countDocuments({})).toBe(0);
+      const [left]: any[] = await records.collection.find({ studentId: sara }).toArray();
+      expect(left.additionalFees).toEqual([]);
+    });
+
+    it('refuses a school-wide fee when there is no current year', async () => {
+      await seedYears({ active: false });
+      const sara = await student();
+      await recordFor(sara, thisYear);
+
+      await expect(create({ targetType: AdditionalFeeTarget.SCHOOL })).rejects.toThrow(
+        new BadRequestException('لا يوجد عام دراسي حالي'),
+      );
+      expect(await fees.collection.countDocuments({})).toBe(0);
     });
   });
 });
