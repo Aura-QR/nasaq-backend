@@ -9,6 +9,8 @@ import { Class } from '../classes/schemas/class.schema';
 import { Teacher } from '../teachers/schemas/teacher.schema';
 import { Student } from '../students/schemas/student.schema';
 import { TeacherAttendance } from '../teacher-attendance/schemas/teacher-attendance.schema';
+import { TeacherAbsenceExcuse } from '../teacher-attendance/schemas/teacher-absence-excuse.schema';
+import { LeaveRequest } from '../duty/schemas/leave-request.schema';
 import { Attendance } from '../attendance/schemas/attendance.schema';
 import { DailyTracking } from '../daily-tracking/schemas/daily-tracking.schema';
 import { Preparation } from '../preparation/schemas/preparation.schema';
@@ -48,6 +50,8 @@ class Tally {
   teachers = new Set<string>();
   teacherDays = new Set<string>();
   checkedIn = 0;
+  absentExcused = 0;
+  absentUnexcused = 0;
   remoteCheckIns = 0;
   studentDays = 0;
   absences = 0;
@@ -69,6 +73,8 @@ class Tally {
       teachersExpected: this.teachers.size,
       teacherDaysExpected: this.teacherDays.size,
       teacherDaysCheckedIn: this.checkedIn,
+      teacherDaysAbsentExcused: this.absentExcused,
+      teacherDaysAbsentUnexcused: this.absentUnexcused,
       remoteCheckIns: this.remoteCheckIns,
       studentDays: this.studentDays,
       studentAbsences: this.absences,
@@ -102,6 +108,8 @@ interface TeacherTally {
   lessonsWithLink: number;
   days: Set<string>;
   daysCheckedIn: number;
+  daysAbsentExcused: number;
+  daysAbsentUnexcused: number;
   remoteCheckIns: number;
   homeworkAssigned: number;
   exams: Set<string>;
@@ -139,6 +147,8 @@ export class RemoteLearningStatsService {
     @InjectModel(HomeworkSubmission.name) private readonly submissions: Model<HomeworkSubmission>,
     @InjectModel(Exam.name) private readonly exams: Model<Exam>,
     @InjectModel(ExamResult.name) private readonly examResults: Model<ExamResult>,
+    @InjectModel(TeacherAbsenceExcuse.name) private readonly excuses: Model<TeacherAbsenceExcuse>,
+    @InjectModel(LeaveRequest.name) private readonly leaves: Model<LeaveRequest>,
   ) {}
 
   private async settingsOf(schoolId: any): Promise<any> {
@@ -212,13 +222,14 @@ export class RemoteLearningStatsService {
     const lectureTeacherIds = [...new Set(lessons.map((l) => id(l.teacherId)).filter(Boolean))];
     const anyRemote = days.some((d) => d.remote);
 
-    const [links, checkIns, students, absences, tracking, homework, submissions, exams] = await Promise.all([
+    const teacherOids = lectureTeacherIds.map((t) => new Types.ObjectId(t));
+    const [links, checkIns, students, absences, tracking, homework, submissions, exams, excuses, plannedAbsences] = await Promise.all([
       anyRemote && lessons.length
         ? (this.links.find({ lectureId: { $in: lessons.map((l) => l._id) }, date: dayBounds(period) }).select('lectureId date').lean() as Promise<any[]>)
         : [],
       lectureTeacherIds.length
         ? (this.teacherAttendance
-            .find({ teacherId: { $in: lectureTeacherIds.map((t) => new Types.ObjectId(t)) }, date: dayBounds(period) })
+            .find({ teacherId: { $in: teacherOids }, date: dayBounds(period) })
             .select('teacherId date method')
             .lean() as Promise<any[]>)
         : [],
@@ -245,6 +256,21 @@ export class RemoteLearningStatsService {
               makeupOf: null,
             })
             .select('classIds startDate endDate createdBy')
+            .lean() as Promise<any[]>)
+        : [],
+      // The reasons for an absence, by the same rule as «حضور المعلمين»
+      // (TeacherAbsenceExcuseService.excusedDatesByTeacher): an accepted excuse
+      // or an approved planned absence.
+      lectureTeacherIds.length
+        ? (this.excuses
+            .find({ teacherId: { $in: teacherOids }, date: dayBounds(period), status: 'accepted' })
+            .select('teacherId date')
+            .lean() as Promise<any[]>)
+        : [],
+      lectureTeacherIds.length
+        ? (this.leaves
+            .find({ teacherId: { $in: teacherOids }, date: dayBounds(period), kind: 'full_day', status: 'approved' })
+            .select('teacherId date')
             .lean() as Promise<any[]>)
         : [],
     ]);
@@ -286,7 +312,17 @@ export class RemoteLearningStatsService {
     const byTeacher = new Map<string, TeacherTally>();
     const teacher = (tid: string) => {
       if (!byTeacher.has(tid)) {
-        byTeacher.set(tid, { lessons: 0, lessonsWithLink: 0, days: new Set(), daysCheckedIn: 0, remoteCheckIns: 0, homeworkAssigned: 0, exams: new Set() });
+        byTeacher.set(tid, {
+          lessons: 0,
+          lessonsWithLink: 0,
+          days: new Set(),
+          daysCheckedIn: 0,
+          daysAbsentExcused: 0,
+          daysAbsentUnexcused: 0,
+          remoteCheckIns: 0,
+          homeworkAssigned: 0,
+          exams: new Set(),
+        });
       }
       return byTeacher.get(tid)!;
     };
@@ -329,10 +365,12 @@ export class RemoteLearningStatsService {
     }
 
     // Check-ins on the days a teacher was expected.
+    const presentDays = new Set<string>();
     for (const a of checkIns) {
       const tid = id(a.teacherId);
       const date = dayKey(a.date);
       if (!total.teacherDays.has(`${tid}|${date}`)) continue;
+      presentDays.add(`${tid}|${date}`);
       const isRemote = a.method === 'remote';
       both(date, (t) => {
         t.checkedIn++;
@@ -341,6 +379,21 @@ export class RemoteLearningStatsService {
       const tt = teacher(tid);
       tt.daysCheckedIn++;
       if (isRemote) tt.remoteCheckIns++;
+    }
+
+    // Every expected day without a check-in is an absence: excused when she
+    // has an accepted excuse or an approved planned absence for it (one Set,
+    // so a day with both counts once), unexcused otherwise. A reason on a day
+    // she checked in, or had no lesson, changes nothing.
+    const excusedDays = new Set([...excuses, ...plannedAbsences].map((e) => `${id(e.teacherId)}|${dayKey(e.date)}`));
+    for (const key of total.teacherDays) {
+      if (presentDays.has(key)) continue;
+      const [tid, date] = key.split('|');
+      const excused = excusedDays.has(key);
+      both(date, (t) => (excused ? t.absentExcused++ : t.absentUnexcused++));
+      const tt = teacher(tid);
+      if (excused) tt.daysAbsentExcused++;
+      else tt.daysAbsentUnexcused++;
     }
 
     // Student-days and absences.
@@ -435,6 +488,8 @@ export class RemoteLearningStatsService {
             lessonsWithLink: anyRemote ? t.lessonsWithLink : null,
             daysExpected: t.days.size,
             daysCheckedIn: t.daysCheckedIn,
+            daysAbsentExcused: t.daysAbsentExcused,
+            daysAbsentUnexcused: t.daysAbsentUnexcused,
             remoteCheckIns: t.remoteCheckIns,
             homeworkAssigned: t.homeworkAssigned,
             examsOpen: t.exams.size,

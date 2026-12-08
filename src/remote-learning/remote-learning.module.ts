@@ -12,6 +12,8 @@ import { Stage, StageSchema } from '../stages/schemas/stage.schema';
 import { Teacher, TeacherSchema } from '../teachers/schemas/teacher.schema';
 import { Student, StudentSchema } from '../students/schemas/student.schema';
 import { TeacherAttendance, TeacherAttendanceSchema } from '../teacher-attendance/schemas/teacher-attendance.schema';
+import { TeacherAbsenceExcuse, TeacherAbsenceExcuseSchema } from '../teacher-attendance/schemas/teacher-absence-excuse.schema';
+import { LeaveRequest, LeaveRequestSchema } from '../duty/schemas/leave-request.schema';
 import { Attendance, AttendanceSchema } from '../attendance/schemas/attendance.schema';
 import { DailyTracking, DailyTrackingSchema } from '../daily-tracking/schemas/daily-tracking.schema';
 import { Preparation, PreparationSchema } from '../preparation/schemas/preparation.schema';
@@ -44,6 +46,9 @@ import { CaslModule } from '../casl/casl.module';
       { name: HomeworkSubmission.name, schema: HomeworkSubmissionSchema },
       { name: Exam.name, schema: ExamSchema },
       { name: ExamResult.name, schema: ExamResultSchema },
+      // Read directly: importing TeacherAttendanceModule would be circular.
+      { name: TeacherAbsenceExcuse.name, schema: TeacherAbsenceExcuseSchema },
+      { name: LeaveRequest.name, schema: LeaveRequestSchema },
     ]),
   ],
   controllers: [RemoteLearningController],

@@ -17,6 +17,8 @@ import { Student, StudentSchema } from '../students/schemas/student.schema';
 import { SubjectOffering, SubjectOfferingSchema } from '../subject-offerings/schemas/subject-offering.schema';
 import { Subject, SubjectSchema } from '../subjects/schemas/subject.schema';
 import { TeacherAttendance, TeacherAttendanceSchema } from '../teacher-attendance/schemas/teacher-attendance.schema';
+import { TeacherAbsenceExcuse, TeacherAbsenceExcuseSchema } from '../teacher-attendance/schemas/teacher-absence-excuse.schema';
+import { LeaveRequest, LeaveRequestSchema } from '../duty/schemas/leave-request.schema';
 import { Attendance, AttendanceSchema } from '../attendance/schemas/attendance.schema';
 import { DailyTracking, DailyTrackingSchema } from '../daily-tracking/schemas/daily-tracking.schema';
 import { Preparation, PreparationSchema } from '../preparation/schemas/preparation.schema';
@@ -97,6 +99,8 @@ describe('platform statistics', () => {
       model(HomeworkSubmission.name, HomeworkSubmissionSchema) as any,
       m.exams as any,
       model(ExamResult.name, ExamResultSchema) as any,
+      model(TeacherAbsenceExcuse.name, TeacherAbsenceExcuseSchema) as any,
+      model(LeaveRequest.name, LeaveRequestSchema) as any,
     );
     prep = new PreparationStatsService(m.preparations as any, m.resources as any, m.exams as any, m.teachers as any);
   });
@@ -200,6 +204,107 @@ describe('platform statistics', () => {
       expect(d.days).toBe(6); // Sun–Thu, then Sunday again
       expect(d.byTeacher.find((t: any) => t.name === 'سارة')).toMatchObject({ daysExpected: 2, daysCheckedIn: 1, remoteCheckIns: 1 });
       expect(d.totals).toMatchObject({ teachersExpected: 2, teacherDaysExpected: 4, teacherDaysCheckedIn: 1, remoteCheckIns: 1 });
+    });
+
+    describe('excused and unexcused teacher absences', () => {
+      // Class B has one lesson, Sara's, on Sunday: on a remote day for class
+      // B's stage she alone is expected.
+      const MON = '2026-11-09';
+      const excuse = (teacherId: Types.ObjectId, day: string, status = 'accepted') =>
+        ({ schoolId, teacherId, date: at(day), reason: 'مرض', status, submittedAt: at(day) });
+      const leave = (teacherId: Types.ObjectId, day: string, status = 'approved', kind = 'full_day') =>
+        ({ schoolId, teacherId, date: at(day), kind, status, reason: 'موعد' });
+      const sara_ = (d: any) => d.byTeacher.find((t: any) => t.name === 'سارة');
+      const sumHolds = (d: any) => {
+        for (const t of [d.totals, ...d.byDay]) {
+          expect(t.teacherDaysCheckedIn + t.teacherDaysAbsentExcused + t.teacherDaysAbsentUnexcused).toBe(t.teacherDaysExpected);
+        }
+        for (const t of d.byTeacher) {
+          expect(t.daysCheckedIn + t.daysAbsentExcused + t.daysAbsentUnexcused).toBe(t.daysExpected);
+        }
+      };
+      // Three Sundays, each a remote day for class B (Sara only).
+      const SUN3 = '2026-11-22';
+      const threeSundays = async () => {
+        for (const day of [SUN, NEXT_SUN, SUN3]) await remoteDay(day, day, [stageB]);
+      };
+      const run = () => stats({ from: SUN, to: SUN3 });
+
+      it('checked in, excused, nothing: one of each, in byTeacher and in totals', async () => {
+        await threeSundays();
+        await db().collection('teacherAttendance').insertOne({ schoolId, teacherId: sara, date: at(SUN), checkInAt: new Date(`${SUN}T05:00:00Z`), method: 'remote' } as any);
+        await db().collection('teacherAbsenceExcuses').insertOne(excuse(sara, NEXT_SUN) as any);
+        const d = await run();
+        expect(sara_(d)).toMatchObject({ daysExpected: 3, daysCheckedIn: 1, daysAbsentExcused: 1, daysAbsentUnexcused: 1 });
+        expect(d.totals).toMatchObject({ teacherDaysExpected: 3, teacherDaysCheckedIn: 1, teacherDaysAbsentExcused: 1, teacherDaysAbsentUnexcused: 1 });
+        expect(d.byDay.map((x: any) => [x.teacherDaysCheckedIn, x.teacherDaysAbsentExcused, x.teacherDaysAbsentUnexcused])).toEqual([[1, 0, 0], [0, 1, 0], [0, 0, 1]]);
+        sumHolds(d);
+      });
+
+      it('an approved planned absence is excused; a pending or rejected excuse is not', async () => {
+        await threeSundays();
+        await db().collection('leaveRequests').insertMany([
+          leave(sara, SUN),
+          // Not a reason: still pending, or an early leave.
+          leave(sara, NEXT_SUN, 'pending'),
+          leave(sara, SUN3, 'approved', 'early_leave'),
+        ] as any);
+        await db().collection('teacherAbsenceExcuses').insertMany([excuse(sara, NEXT_SUN, 'pending'), excuse(sara, SUN3, 'rejected')] as any);
+        const d = await run();
+        expect(sara_(d)).toMatchObject({ daysAbsentExcused: 1, daysAbsentUnexcused: 2 });
+        expect(d.totals).toMatchObject({ teacherDaysAbsentExcused: 1, teacherDaysAbsentUnexcused: 2 });
+        sumHolds(d);
+      });
+
+      it('a day with both an excuse and a planned absence counts once', async () => {
+        await threeSundays();
+        await db().collection('teacherAbsenceExcuses').insertOne(excuse(sara, SUN) as any);
+        await db().collection('leaveRequests').insertOne(leave(sara, SUN) as any);
+        const d = await run();
+        expect(sara_(d)).toMatchObject({ daysAbsentExcused: 1, daysAbsentUnexcused: 2 });
+        expect(d.totals).toMatchObject({ teacherDaysAbsentExcused: 1, teacherDaysAbsentUnexcused: 2 });
+        sumHolds(d);
+      });
+
+      it('an excuse on a day she checked in anyway: present, not excused', async () => {
+        await threeSundays();
+        await db().collection('teacherAttendance').insertOne({ schoolId, teacherId: sara, date: at(SUN), checkInAt: new Date(`${SUN}T05:00:00Z`), method: 'location' } as any);
+        await db().collection('teacherAbsenceExcuses').insertOne(excuse(sara, SUN) as any);
+        await db().collection('leaveRequests').insertOne(leave(sara, SUN) as any);
+        const d = await run();
+        expect(sara_(d)).toMatchObject({ daysCheckedIn: 1, daysAbsentExcused: 0, daysAbsentUnexcused: 2 });
+        expect(d.totals).toMatchObject({ teacherDaysCheckedIn: 1, teacherDaysAbsentExcused: 0, teacherDaysAbsentUnexcused: 2 });
+        sumHolds(d);
+      });
+
+      it('an excuse on a day she had no lesson in scope is ignored', async () => {
+        await threeSundays();
+        // Monday: a working day, but no lesson. And the existing numbers stay as they were.
+        await remoteDay(MON, MON, [stageB]);
+        await db().collection('teacherAbsenceExcuses').insertOne(excuse(sara, MON) as any);
+        await db().collection('leaveRequests').insertOne(leave(sara, MON) as any);
+        const d = await run();
+        expect(sara_(d)).toMatchObject({ daysExpected: 3, daysCheckedIn: 0, daysAbsentExcused: 0, daysAbsentUnexcused: 3 });
+        expect(d.totals).toMatchObject({ teacherDaysExpected: 3, teacherDaysAbsentExcused: 0, teacherDaysAbsentUnexcused: 3 });
+        expect(d.byDay.find((x: any) => x.date === MON)).toMatchObject({ teacherDaysExpected: 0, teacherDaysAbsentExcused: 0, teacherDaysAbsentUnexcused: 0 });
+        sumHolds(d);
+      });
+
+      it('the sum holds across teachers, days and scopes', async () => {
+        await remoteDay(SUN, NEXT_SUN);
+        await db().collection('teacherAttendance').insertMany([
+          { schoolId, teacherId: sara, date: at(SUN), checkInAt: new Date(`${SUN}T05:00:00Z`), method: 'remote' },
+          { schoolId, teacherId: noura, date: at(NEXT_SUN), checkInAt: new Date(`${NEXT_SUN}T05:00:00Z`), method: 'remote' },
+        ] as any);
+        await db().collection('teacherAbsenceExcuses').insertOne(excuse(noura, SUN) as any);
+        await db().collection('leaveRequests').insertOne(leave(sara, NEXT_SUN) as any);
+        for (const scope of ['remote', 'all']) {
+          const d = await stats({ from: SUN, to: SUN3, scope });
+          sumHolds(d);
+        }
+        const d = await stats({ from: SUN, to: NEXT_SUN });
+        expect(d.totals).toMatchObject({ teacherDaysExpected: 4, teacherDaysCheckedIn: 2, teacherDaysAbsentExcused: 2, teacherDaysAbsentUnexcused: 0 });
+      });
     });
 
     it('student attendance: 10 students, 2 days, 3 absences → 85%', async () => {
