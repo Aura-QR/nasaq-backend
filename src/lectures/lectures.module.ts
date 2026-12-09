@@ -18,6 +18,7 @@ import { School, SchoolSchema } from '../platform/schools/schemas/school.schema'
 import { GradeLevel, GradeLevelSchema } from '../grade-levels/schemas/grade-level.schema';
 import { Stage, StageSchema } from '../stages/schemas/stage.schema';
 import { TimetableService } from './timetable.service';
+import { Substitution, SubstitutionSchema } from '../duty/schemas/substitution.schema';
 
 @Module({
   imports: [
@@ -25,6 +26,8 @@ import { TimetableService } from './timetable.service';
       // Read by the generator: a blocked cell is never offered.
       { name: TeacherConstraint.name, schema: TeacherConstraintSchema },
       { name: Lecture.name, schema: LectureSchema },
+      // Future cover assignments must stay aligned when a lesson is edited or replaced.
+      { name: Substitution.name, schema: SubstitutionSchema },
       // Read to narrow a student's timetable to their own week's preparation.
       { name: Preparation.name, schema: PreparationSchema },
       { name: Class.name, schema: ClassSchema },

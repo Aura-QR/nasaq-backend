@@ -32,6 +32,7 @@ describe('RemoteLearningService', () => {
     tenantLocalStorage.run({ schoolId: String(schoolId), isAdminContext: false }, async () => await fn());
   const model = <T>(name: string, schema: any): Model<T> =>
     (mongoose.models[name] as Model<T>) || mongoose.model<T>(name, schema);
+  const db = () => mongoose.connection;
 
   let service: RemoteLearningService;
   let notified: any[];
@@ -107,8 +108,16 @@ describe('RemoteLearningService', () => {
   });
 
   it('only the lesson\'s own teacher may set its link', async () => {
+    const original = 'https://zoom.us/j/original123';
+    await db().collection('remote_lesson_links').insertOne({
+      schoolId, lectureId: lecture5, date: new Date(`${SUNDAY}T00:00:00.000Z`), joinUrl: original,
+    } as any);
+
     await expect(asTenant(() => service.setLessonLink({ role: 'TEACHER', userId: String(new Types.ObjectId()) }, String(lecture5), SUNDAY, 'https://x.example/abcdefgh')))
       .rejects.toThrow('هذه ليست حصتك');
+
+    const stored: any = await db().collection('remote_lesson_links').findOne({ lectureId: lecture5 });
+    expect(stored.joinUrl).toBe(original);
   });
 
   it('announces a whole-school day to students and teachers', async () => {

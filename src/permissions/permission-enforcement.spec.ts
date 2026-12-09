@@ -150,9 +150,16 @@ describe('permission enforcement — route sweep', () => {
     ['AnnouncementsController.create', 'create', 'Announcement'],
     ['AnnouncementsController.reorder', 'update', 'Announcement'],
     ['AnnouncementsController.remove', 'delete', 'Announcement'],
+    ['RemoteLearningController.setLessonLink', 'update', 'Lecture'],
   ])('%s requires %s %s', (id, action, subject) => {
     const route = all.find((r) => r.id === id)!;
     expect(route.abilities).toEqual([expect.objectContaining({ action, subject })]);
+  });
+
+  it('scopes the lesson-link edit permission to MANAGER while keeping teacher access', () => {
+    const route = all.find((r) => r.id === 'RemoteLearningController.setLessonLink')!;
+    expect(route.roles).toEqual(expect.arrayContaining(['TEACHER', 'OWNER', 'MANAGER', 'SUPERVISOR', 'SUPER_ADMIN']));
+    expect(route.abilities).toEqual([{ action: 'update', subject: 'Lecture', roles: ['MANAGER'] }]);
   });
 
   // The school director holds every other permission on students and teachers;
@@ -201,6 +208,19 @@ describe('AbilitiesGuard — role-scoped requirements', () => {
       guardFor(scopedRead).canActivate(ctx({ role: 'MANAGER', permissions: ['school.teachers.read'] })),
     ).resolves.toBe(true);
     await expect(guardFor(scopedRead).canActivate(ctx({ role: 'OWNER', permissions: ['*'] }))).resolves.toBe(true);
+  });
+
+  it('requires lecture edit for a manager, while the scoped check leaves teachers untouched', async () => {
+    const scopedLectureUpdate = [{ action: 'update', subject: 'Lecture', roles: ['MANAGER'] }];
+    await expect(
+      guardFor(scopedLectureUpdate).canActivate(ctx({ role: 'MANAGER', permissionsVersion: 2, permissions: ['school.lectures.read'] })),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      guardFor(scopedLectureUpdate).canActivate(ctx({ role: 'MANAGER', permissionsVersion: 2, permissions: ['school.lectures.update'] })),
+    ).resolves.toBe(true);
+    await expect(
+      guardFor(scopedLectureUpdate).canActivate(ctx({ role: 'TEACHER', permissions: [] })),
+    ).resolves.toBe(true);
   });
 
   it('still applies an unscoped check to everyone', async () => {

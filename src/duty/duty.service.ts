@@ -943,18 +943,16 @@ export class DutyService {
         substituteTeacherId,
         lectureId: { $ne: lecture._id },
       })
-      .select('lectureId')
+      .select('lectureId slot')
       .lean()
       .exec();
 
     if (otherCovers.length > 0) {
-      const sameSlot = await this.lectureModel
-        .exists({
-          _id: { $in: otherCovers.map((c) => c.lectureId) },
-          slot: lecture.slot,
-        })
+      const savedSlotConflict = otherCovers.some((cover) => Number(cover.slot) === lecture.slot);
+      const scheduledSlotConflict = await this.lectureModel
+        .exists({ _id: { $in: otherCovers.map((c) => c.lectureId) }, slot: lecture.slot })
         .exec();
-      if (sameSlot) {
+      if (savedSlotConflict || scheduledSlotConflict) {
         reasons.push('مكلّف بحصة احتياط أخرى في الخانة نفسها');
       }
     }

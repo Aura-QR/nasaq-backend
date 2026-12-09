@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import * as mongoose from 'mongoose';
@@ -12,6 +12,8 @@ import { School } from '../platform/schools/schemas/school.schema';
 import { TeacherConstraint } from '../teacher-constraints/schemas/teacher-constraint.schema';
 import { GradeLevel } from '../grade-levels/schemas/grade-level.schema';
 import { Stage } from '../stages/schemas/stage.schema';
+import { Substitution } from '../duty/schemas/substitution.schema';
+import { schoolNow } from '../teacher-attendance/teacher-presence.util';
 import { GenerateTimetableDto } from './dto/generate-timetable.dto';
 
 /** One class's need for one subject, and who is expected to teach it. */
@@ -87,6 +89,9 @@ export class TimetableService {
     @InjectModel(GradeLevel.name)
     private readonly gradeLevelModel: Model<GradeLevel>,
     @InjectModel(Stage.name) private readonly stageModel: Model<Stage>,
+    @Optional()
+    @InjectModel(Substitution.name)
+    private readonly substitutionModel?: Model<Substitution>,
   ) {}
 
   /**
@@ -1390,6 +1395,31 @@ export class TimetableService {
 
     let deleted = 0;
     if (onExisting === 'replace' && touchedClasses.length > 0) {
+      if (this.substitutionModel) {
+        const touched = new Set(touchedClasses.map(String));
+        const replacedLectureIds = existing
+          .filter((lecture: any) => touched.has(String(lecture.classId)))
+          .map((lecture: any) => lecture._id);
+        if (replacedLectureIds.length) {
+          const school: any = await this.schoolModel.findById(schoolId).select('settings.timezone').lean().exec();
+          const today = schoolNow(school?.settings?.timezone).date;
+          const covers: any[] = await this.substitutionModel
+            .find({ lectureId: { $in: replacedLectureIds }, date: { $gte: today } })
+            .select('date substituteTeacherName substituteTeacherId')
+            .lean()
+            .exec();
+          if (covers.length) {
+            const instructions = covers.map((cover) => {
+              const date = new Date(cover.date).toISOString().slice(0, 10);
+              const substitute = cover.substituteTeacherName || String(cover.substituteTeacherId || 'بديل غير معروف');
+              return `${date} (${substitute})`;
+            }).join('، ');
+            throw new BadRequestException(
+              `لا يمكن استبدال الجدول وللحصة تكليف احتياطي قادم. أعد تكليف التغطية أولاً: ${instructions}`,
+            );
+          }
+        }
+      }
       const result = await this.lectureModel.deleteMany({
         termId: termObjectId,
         classId: { $in: touchedClasses },

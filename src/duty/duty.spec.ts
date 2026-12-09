@@ -18,6 +18,8 @@ import {
   SubjectOffering,
   SubjectOfferingSchema,
 } from '../subject-offerings/schemas/subject-offering.schema';
+import { GradeLevel, GradeLevelSchema } from '../grade-levels/schemas/grade-level.schema';
+import { LecturesService } from '../lectures/lectures.service';
 import { tenantLocalStorage } from '../tenancy/tenant-storage';
 import { NotificationsService } from '../notifications/notifications.service';
 import {
@@ -88,6 +90,7 @@ describe('DutyService', () => {
           { name: Class.name, schema: ClassSchema },
           { name: Subject.name, schema: SubjectSchema },
           { name: SubjectOffering.name, schema: SubjectOfferingSchema },
+          { name: GradeLevel.name, schema: GradeLevelSchema },
           { name: Notification.name, schema: NotificationSchema },
           { name: DeviceToken.name, schema: DeviceTokenSchema },
           { name: Admin.name, schema: AdminSchema },
@@ -103,6 +106,7 @@ describe('DutyService', () => {
       LeaveRequest.name, DutySupervisor.name, Substitution.name, Teacher.name,
       Lecture.name, TeacherAttendance.name, Term.name, Class.name,
       Subject.name, SubjectOffering.name, Notification.name,
+      GradeLevel.name,
       Admin.name, StaffAttendance.name, StaffLeaveRequest.name,
     ]) {
       models[name] = moduleRef.get(getModelToken(name));
@@ -182,6 +186,11 @@ describe('DutyService', () => {
   };
 
   const coverage = () => asTenant(() => service.getCoverage(DATE, OWNER));
+  const lectureEditor = () => new LecturesService(
+    models[Lecture.name], models[Class.name], models[Teacher.name], {} as any,
+    models[SubjectOffering.name], {} as any, models[Term.name], {} as any,
+    models[Substitution.name],
+  );
   const coverageOn = (date: string) =>
     asTenant(() => service.getCoverage(date, OWNER));
 
@@ -586,6 +595,7 @@ describe('DutyService', () => {
 
     describe('one cover per period', () => {
       const busy = 'أ. سارة مشغول في نفس الوقت: مكلّف بحصة احتياط أخرى في الخانة نفسها';
+      const FUTURE_DATE = '2027-03-21';
 
       /** Another Sunday lecture of هيا's in classB, so سارة is free to cover it. */
       const lectureAt = async (slot: number) =>
@@ -612,6 +622,61 @@ describe('DutyService', () => {
         await assign(L2, freeTeacher);
         const [row]: any[] = await models[Substitution.name].collection.find({}).toArray();
         expect(row.slot).toBe(2);
+      });
+
+      it('leaves historical cover slots unchanged when the recurring lesson moves', async () => {
+        await assign(L2, freeTeacher, DATE);
+
+        await asTenant(() => lectureEditor().update(String(L2), { slot: 3 } as any));
+
+        const cover: any = await models[Substitution.name].collection.findOne({
+          lectureId: L2,
+          date: new Date(`${DATE}T00:00:00.000Z`),
+        });
+        expect(cover.slot).toBe(2);
+        expect((await models[Lecture.name].collection.findOne({ _id: L2 })).slot).toBe(3);
+      });
+
+      it('moves a future cover with its lecture and frees the previous period', async () => {
+        await assign(L2, freeTeacher, FUTURE_DATE);
+
+        await asTenant(() => lectureEditor().update(String(L2), { slot: 3 } as any));
+
+        const cover: any = await models[Substitution.name].collection.findOne({
+          lectureId: L2,
+          date: new Date(`${FUTURE_DATE}T00:00:00.000Z`),
+        });
+        expect(cover.slot).toBe(3);
+        expect((await models[Lecture.name].collection.findOne({ _id: L2 })).slot).toBe(3);
+        await expect(assign(await lectureAt(2), freeTeacher, FUTURE_DATE)).resolves.toBeDefined();
+      });
+
+      it('refuses a move into another cover period before changing either saved record', async () => {
+        const atThree = await lectureAt(3);
+        await assign(L2, freeTeacher, FUTURE_DATE);
+        await assign(atThree, freeTeacher, FUTURE_DATE);
+
+        await expect(asTenant(() => lectureEditor().update(String(L2), { slot: 3 } as any)))
+          .rejects.toMatchObject({ status: 400, message: expect.stringContaining(FUTURE_DATE) });
+
+        const cover: any = await models[Substitution.name].collection.findOne({
+          lectureId: L2,
+          date: new Date(`${FUTURE_DATE}T00:00:00.000Z`),
+        });
+        expect(cover.slot).toBe(2);
+        expect((await models[Lecture.name].collection.findOne({ _id: L2 })).slot).toBe(2);
+      });
+
+      it('refuses a move into the substitute teacher\'s own period', async () => {
+        await mk(models[Lecture.name], {
+          classId: classB, subjectOfferingId: new Types.ObjectId(), termId, teacherId: freeTeacher,
+          dayOfWeek: 'sunday', slot: 3, preparation: [], schoolId,
+        });
+        await assign(L2, freeTeacher, FUTURE_DATE);
+
+        await expect(asTenant(() => lectureEditor().update(String(L2), { slot: 3 } as any)))
+          .rejects.toMatchObject({ status: 400, message: expect.stringContaining('البديل لديه حصة') });
+        expect((await models[Lecture.name].collection.findOne({ _id: L2 })).slot).toBe(2);
       });
 
       it('lets only one of two simultaneous assignments in the same period through', async () => {

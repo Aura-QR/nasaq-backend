@@ -4,6 +4,7 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  Optional,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
@@ -19,6 +20,10 @@ import { Student } from 'src/students/schemas/student.schema';
 import { SubjectOffering } from '../subject-offerings/schemas/subject-offering.schema';
 import { TeacherAssignment } from '../teacher-assignments/schemas/teacher-assignment.schema';
 import { Term } from '../terms/schemas/term.schema';
+import { Substitution } from '../duty/schemas/substitution.schema';
+import { School } from '../platform/schools/schemas/school.schema';
+import { tenantLocalStorage } from '../tenancy/tenant-storage';
+import { schoolNow } from '../teacher-attendance/teacher-presence.util';
 
 @Injectable()
 export class LecturesService {
@@ -32,6 +37,12 @@ export class LecturesService {
     @InjectModel(Term.name) private readonly termModel: Model<Term>,
     @InjectModel(Preparation.name)
     private readonly preparationModel: Model<Preparation>,
+    @Optional()
+    @InjectModel(Substitution.name)
+    private readonly substitutionModel?: Model<Substitution>,
+    @Optional()
+    @InjectModel(School.name)
+    private readonly schoolModel?: Model<School>,
   ) {}
 
   async create(createLectureDto: CreateLectureDto) {
@@ -252,27 +263,241 @@ export class LecturesService {
     return lecture;
   }
 
-  async update(id: string, updateDto: UpdateLectureDto) {
-    const updated = await this.lectureModel
-      .findByIdAndUpdate(id, updateDto, { new: true })
-      .populate('classId', 'name roomNumber gender')
-      .populate({
-        path: 'subjectOfferingId',
-        populate: [
-          { path: 'subjectId', select: 'subjectName subjectCode isActivity assessmentType' },
-          { path: 'gradeLevelId', select: 'name order' },
-        ],
-      })
-      .populate('teacherId', 'name email phoneNumber')
-      .exec();
+  private async todayStart(): Promise<Date> {
+    const schoolId = tenantLocalStorage.getStore()?.schoolId;
+    const school: any = schoolId && this.schoolModel
+      ? await this.schoolModel
+          .findById(schoolId)
+          .select('settings.timezone')
+          .lean()
+          .exec()
+      : null;
+    return schoolNow(school?.settings?.timezone).date;
+  }
 
-    if (!updated) {
-      throw new NotFoundException(`Lecture with ID ${id} not found`);
+  private async futureCovers(lectureId: string): Promise<any[]> {
+    if (!this.substitutionModel) return [];
+    const today = await this.todayStart();
+    return this.substitutionModel
+      .find({ lectureId: new mongoose.Types.ObjectId(lectureId), date: { $gte: today } })
+      .select('date slot substituteTeacherId substituteTeacherName substituteType')
+      .lean()
+      .exec();
+  }
+
+  private describeCovers(covers: any[]): string {
+    return covers
+      .map((cover) => {
+        const date = cover.date ? new Date(cover.date).toISOString().slice(0, 10) : 'تاريخ غير معروف';
+        const name = cover.substituteTeacherName || String(cover.substituteTeacherId || 'بديل غير معروف');
+        return `${date} (${name})`;
+      })
+      .join('، ');
+  }
+
+  private refuseCoveredScheduleChange(covers: any[]): never {
+    throw new BadRequestException(
+      `لا يمكن تغيير يوم أو فصل أو مدرس الحصة ولها تكليف احتياطي قادم. أعد تكليف التغطية أولاً: ${this.describeCovers(covers)}`,
+    );
+  }
+
+  private async assertNoCoverAtDestination(
+    lectureId: string,
+    lectureTeacherId: string,
+    dayOfWeek: string,
+    slot: number,
+    termId: string,
+    covers: any[],
+  ) {
+    if (!this.substitutionModel) return;
+    for (const cover of covers) {
+      const substituteId = String(cover.substituteTeacherId ?? '');
+      if (!substituteId) continue;
+      const substituteType = cover.substituteType || 'Teacher';
+
+      const label = this.describeCovers([cover]);
+      if (substituteType === 'Teacher') {
+        if (lectureTeacherId && lectureTeacherId === substituteId) {
+          throw new BadRequestException(`لا يمكن نقل الحصة إلى هذه الخانة؛ أعد تكليف التغطية: ${label}`);
+        }
+
+        const ownLecture = await this.lectureModel
+          .findOne({
+            _id: { $ne: new mongoose.Types.ObjectId(lectureId) },
+            teacherId: new mongoose.Types.ObjectId(substituteId),
+            dayOfWeek,
+            slot,
+            termId: new mongoose.Types.ObjectId(termId),
+          })
+          .select('_id')
+          .lean()
+          .exec();
+        if (ownLecture) {
+          throw new BadRequestException(`البديل لديه حصة في الخانة الجديدة؛ أعد تكليف التغطية: ${label}`);
+        }
+      }
+
+      const otherCovers: any[] = await this.substitutionModel
+        .find({
+          date: cover.date,
+          substituteTeacherId: new mongoose.Types.ObjectId(substituteId),
+          lectureId: { $ne: new mongoose.Types.ObjectId(lectureId) },
+        })
+        .select('lectureId slot')
+        .lean()
+        .exec();
+      if (otherCovers.some((row) => Number(row.slot) === slot)) {
+        throw new BadRequestException(`البديل مكلّف بحصة احتياط أخرى في الخانة الجديدة؛ أعد تكليف: ${label}`);
+      }
+
+      const otherLectureIds = otherCovers.map((row) => row.lectureId).filter(Boolean);
+      if (otherLectureIds.length) {
+        const scheduledConflict = await this.lectureModel
+          .exists({ _id: { $in: otherLectureIds }, slot })
+          .exec();
+        if (scheduledConflict) {
+          throw new BadRequestException(`البديل مكلّف بحصة احتياط أخرى في الخانة الجديدة؛ أعد تكليف: ${label}`);
+        }
+      }
     }
-    return updated;
+  }
+
+  private async assertNoLectureAtDestination(
+    id: string,
+    classId: string,
+    teacherId: string,
+    dayOfWeek: string,
+    slot: number,
+    termId: string,
+  ) {
+    const excluded = { _id: { $ne: new mongoose.Types.ObjectId(id) } };
+    const classConflict = await this.lectureModel
+      .findOne({
+        ...excluded,
+        classId: new mongoose.Types.ObjectId(classId),
+        dayOfWeek,
+        slot,
+        termId: new mongoose.Types.ObjectId(termId),
+      })
+      .select('_id')
+      .lean()
+      .exec();
+    if (classConflict) {
+      throw new ConflictException(`Class already has a lecture scheduled on ${dayOfWeek} at slot ${slot} in this term`);
+    }
+    if (teacherId) {
+      const teacherConflict = await this.lectureModel
+        .findOne({
+          ...excluded,
+          teacherId: new mongoose.Types.ObjectId(teacherId),
+          dayOfWeek,
+          slot,
+          termId: new mongoose.Types.ObjectId(termId),
+        })
+        .select('_id')
+        .lean()
+        .exec();
+      if (teacherConflict) {
+        throw new ConflictException(`Teacher is already teaching another class on ${dayOfWeek} at slot ${slot} in this term`);
+      }
+    }
+  }
+
+  async update(id: string, updateDto: UpdateLectureDto) {
+    const current: any = await this.lectureModel.findById(id).exec();
+    if (!current) throw new NotFoundException(`Lecture with ID ${id} not found`);
+
+    const currentClassId = String(current.classId);
+    const currentTeacherId = String(current.teacherId ?? '');
+    const currentTermId = String(current.termId);
+    const next = {
+      classId: String(updateDto.classId ?? currentClassId),
+      teacherId: updateDto.teacherId === undefined ? currentTeacherId : String(updateDto.teacherId ?? ''),
+      termId: String(updateDto.termId ?? currentTermId),
+      dayOfWeek: String(updateDto.dayOfWeek ?? current.dayOfWeek),
+      slot: Number(updateDto.slot ?? current.slot),
+    };
+    const changed = {
+      classId: next.classId !== currentClassId,
+      teacherId: next.teacherId !== currentTeacherId,
+      termId: next.termId !== currentTermId,
+      dayOfWeek: next.dayOfWeek !== current.dayOfWeek,
+      slot: next.slot !== Number(current.slot),
+    };
+    const scheduleChanged = Object.values(changed).some(Boolean);
+    const covers = scheduleChanged ? await this.futureCovers(id) : [];
+
+    // A dated cover remains meaningful for a slot change on the same weekly
+    // lesson. Moving its class, weekday, term, or teacher changes what was
+    // assigned, so the owner must reassign it before editing those fields.
+    if (
+      covers.length &&
+      (changed.classId || changed.teacherId || changed.termId || changed.dayOfWeek)
+    ) {
+      this.refuseCoveredScheduleChange(covers);
+    }
+
+    if (scheduleChanged) {
+      await this.assertNoLectureAtDestination(id, next.classId, next.teacherId, next.dayOfWeek, next.slot, next.termId);
+    }
+    if (changed.slot && covers.length) {
+      await this.assertNoCoverAtDestination(id, next.teacherId, next.dayOfWeek, next.slot, next.termId, covers);
+    }
+
+    const changedCovers: any[] = [];
+    try {
+      if (changed.slot && this.substitutionModel) {
+        for (const cover of covers) {
+          const result = await this.substitutionModel.updateOne(
+            { _id: cover._id, substituteTeacherId: cover.substituteTeacherId },
+            { $set: { slot: next.slot } },
+          ).exec();
+          if (result.matchedCount !== 1) {
+            throw new BadRequestException(`تعذر تحديث التغطية؛ أعد تكليفها قبل نقل الحصة: ${this.describeCovers([cover])}`);
+          }
+          changedCovers.push(cover);
+        }
+      }
+
+      const updated = await this.lectureModel
+        .findByIdAndUpdate(id, updateDto, { new: true, runValidators: true })
+        .populate('classId', 'name roomNumber gender')
+        .populate({
+          path: 'subjectOfferingId',
+          populate: [
+            { path: 'subjectId', select: 'subjectName subjectCode isActivity assessmentType' },
+            { path: 'gradeLevelId', select: 'name order' },
+          ],
+        })
+        .populate('teacherId', 'name email phoneNumber')
+        .exec();
+
+      if (!updated) throw new NotFoundException(`Lecture with ID ${id} not found`);
+      return updated;
+    } catch (error: any) {
+      if (this.substitutionModel && changedCovers.length) {
+        for (const cover of changedCovers) {
+          const restore = cover.slot === undefined ? { $unset: { slot: 1 } } : { $set: { slot: cover.slot } };
+          await this.substitutionModel.updateOne(
+            { _id: cover._id, substituteTeacherId: cover.substituteTeacherId },
+            restore,
+          ).exec();
+        }
+      }
+      if (error?.code === 11000 && changedCovers.length) {
+        throw new BadRequestException(`البديل مشغول في الخانة الجديدة؛ أعد تكليف التغطية: ${this.describeCovers(changedCovers)}`);
+      }
+      throw error;
+    }
   }
 
   async remove(id: string) {
+    const covers = await this.futureCovers(id);
+    if (covers.length) {
+      throw new BadRequestException(
+        `لا يمكن حذف الحصة ولها تكليف احتياطي قادم. أعد تكليف التغطية أولاً: ${this.describeCovers(covers)}`,
+      );
+    }
     const deleted = await this.lectureModel.findByIdAndDelete(id).exec();
     if (!deleted) {
       throw new NotFoundException(`Lecture with ID ${id} not found`);

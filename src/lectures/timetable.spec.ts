@@ -22,6 +22,7 @@ import {
   TeacherConstraint,
   TeacherConstraintSchema,
 } from '../teacher-constraints/schemas/teacher-constraint.schema';
+import { Substitution, SubstitutionSchema } from '../duty/schemas/substitution.schema';
 import { tenantLocalStorage } from '../tenancy/tenant-storage';
 
 const URI = process.env.MONGODB_URI || 'mongodb://localhost:27017/nasaq-test';
@@ -68,6 +69,7 @@ describe('TimetableService', () => {
           // A stage may carry its own day (KG), so capacity reads it.
           { name: Stage.name, schema: StageSchema },
           { name: TeacherConstraint.name, schema: TeacherConstraintSchema },
+          { name: Substitution.name, schema: SubstitutionSchema },
         ]),
       ],
       providers: [TimetableService],
@@ -78,6 +80,7 @@ describe('TimetableService', () => {
       Lecture.name, Class.name, SubjectOffering.name, TeacherAssignment.name,
       Term.name, Teacher.name, Subject.name, School.name, GradeLevel.name,
       TeacherConstraint.name,
+      Substitution.name,
     ]) {
       models[name] = moduleRef.get(getModelToken(name));
     }
@@ -983,6 +986,27 @@ describe('TimetableService', () => {
       expect(result.deleted).toBe(1);
       expect(result.written).toBe(30);
       expect(await models[Lecture.name].collection.countDocuments({})).toBe(30);
+    });
+
+    it('refuses to replace a lecture with a future cover before deleting the timetable', async () => {
+      await fillWeekForCommit();
+      await staffEverythingEvenly();
+      const lectureId = await models[Lecture.name].collection.insertOne({
+        classId: classes.a, subjectOfferingId: maths._id, termId,
+        teacherId: teachers.fatima, dayOfWeek: 'sunday', slot: 1,
+        preparation: [], schoolId,
+      }).then((r: any) => r.insertedId);
+      await models[Substitution.name].collection.insertOne({
+        schoolId, date: new Date('2027-03-21T00:00:00.000Z'), lectureId,
+        substituteTeacherId: new Types.ObjectId(), substituteTeacherName: 'سارة',
+        substituteType: 'Teacher', slot: 1,
+      });
+
+      await expect(generate({ mode: 'commit', onExisting: 'replace' }))
+        .rejects.toMatchObject({ status: 400, message: expect.stringContaining('2027-03-21') });
+
+      expect(await models[Lecture.name].collection.findOne({ _id: lectureId })).not.toBeNull();
+      expect(await models[Lecture.name].collection.countDocuments({ classId: classes.a })).toBe(1);
     });
 
     it('reports what it could not place instead of failing the whole run', async () => {

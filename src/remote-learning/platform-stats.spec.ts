@@ -434,6 +434,58 @@ describe('platform statistics', () => {
       expect(d.byClass[0]).toMatchObject({ className: 'أ', students: 10, studentAbsences: 3, studentAttendanceRate: 85 });
     });
 
+    it('attributes transferred students\' absences to their current counted class and deduplicates student-days', async () => {
+      await remoteDay(SUN);
+      const staying = new Types.ObjectId();
+      const movedOne = new Types.ObjectId();
+      const movedTwo = new Types.ObjectId();
+      await db().collection('students').insertMany([
+        { _id: staying, schoolId, name: 'باقية', classId: classA, isActive: true },
+        { _id: movedOne, schoolId, name: 'منقولة ١', classId: classB, isActive: true },
+        { _id: movedTwo, schoolId, name: 'منقولة ٢', classId: classB, isActive: true },
+      ] as any);
+      await db().collection('attendance').insertMany([
+        { schoolId, studentId: movedOne, classId: classA, date: at(SUN) },
+        // A duplicate old-class row must still count as one student absence.
+        { schoolId, studentId: movedOne, classId: classA, date: at(SUN) },
+        { schoolId, studentId: movedTwo, classId: classA, date: at(SUN) },
+      ] as any);
+
+      const checkAttendanceCounts = (report: any) => {
+        for (const row of [report.totals, ...report.byDay, ...report.byClass]) {
+          expect(row.studentAbsences).toBeLessThanOrEqual(row.studentDays);
+          expect(row.studentAbsences).toBeGreaterThanOrEqual(0);
+        }
+        expect(report.byClass.reduce((sum: number, row: any) => sum + row.studentDays, 0)).toBe(report.totals.studentDays);
+        expect(report.byClass.reduce((sum: number, row: any) => sum + row.studentAbsences, 0)).toBe(report.totals.studentAbsences);
+        expect(report.byDay.reduce((sum: number, row: any) => sum + row.studentDays, 0)).toBe(report.totals.studentDays);
+        expect(report.byDay.reduce((sum: number, row: any) => sum + row.studentAbsences, 0)).toBe(report.totals.studentAbsences);
+      };
+
+      const allClasses = await stats({ from: SUN, to: SUN });
+      expect(allClasses.totals).toMatchObject({ studentDays: 3, studentAbsences: 2 });
+      expect(allClasses.byClass).toEqual([
+        expect.objectContaining({ className: 'أ', students: 1, studentDays: 1, studentAbsences: 0 }),
+        expect.objectContaining({ className: 'ب', students: 2, studentDays: 2, studentAbsences: 2 }),
+      ]);
+      checkAttendanceCounts(allClasses);
+
+      const oneStage = await stats({ from: SUN, to: SUN, stageId: String(stageB) });
+      expect(oneStage.totals).toMatchObject({ studentDays: 2, studentAbsences: 2 });
+      expect(oneStage.byClass).toEqual([
+        expect.objectContaining({ className: 'ب', studentDays: 2, studentAbsences: 2 }),
+      ]);
+      checkAttendanceCounts(oneStage);
+
+      await db().collection('remote_days').deleteMany({});
+      await remoteDay(SUN, SUN, [stageB]);
+      const oneStageRemoteDay = await stats({ from: SUN, to: SUN });
+      expect(oneStageRemoteDay.byDay).toHaveLength(1);
+      expect(oneStageRemoteDay.byDay[0]).toMatchObject({ date: SUN, remote: true, studentDays: 2, studentAbsences: 2 });
+      expect(oneStageRemoteDay.totals).toMatchObject({ studentDays: 2, studentAbsences: 2 });
+      checkAttendanceCounts(oneStageRemoteDay);
+    });
+
     it('interaction: only what happened inside the range counts, and only submitted results', async () => {
       const student = new Types.ObjectId();
       const other = new Types.ObjectId();

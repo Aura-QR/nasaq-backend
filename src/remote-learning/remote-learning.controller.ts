@@ -99,6 +99,7 @@ export class RemoteLearningController {
 
   @Put('lessons/:lectureId/link')
   @Roles(Role.TEACHER, Role.OWNER, Role.MANAGER, Role.SUPERVISOR, Role.SUPER_ADMIN)
+  @CheckAbilities({ action: 'update', subject: 'Lecture', roles: [Role.MANAGER] })
   @ApiOperation({ summary: 'A link for one lesson on one day (empty removes it)' })
   setLessonLink(@Param('lectureId', MongoIdPipe) lectureId: string, @Body() dto: LessonLinkDto, @CurrentUser() user: any) {
     return this.service.setLessonLink(user, lectureId, dto.date, dto.joinUrl);

@@ -231,7 +231,7 @@ export class RemoteLearningStatsService {
     const anyRemote = days.some((d) => d.remote);
 
     const teacherOids = lectureTeacherIds.map((t) => new Types.ObjectId(t));
-    const [links, checkIns, students, absences, tracking, homework, submissions, exams, excuses, plannedAbsences] = await Promise.all([
+    const [links, checkIns, students, tracking, homework, submissions, exams, excuses, plannedAbsences] = await Promise.all([
       anyRemote && lessons.length
         ? (this.links.find({ lectureId: { $in: lessons.map((l) => l._id) }, date: dayBounds(period) }).select('lectureId date').lean() as Promise<any[]>)
         : [],
@@ -242,9 +242,6 @@ export class RemoteLearningStatsService {
             .lean() as Promise<any[]>)
         : [],
       anyDay ? (this.students.find({ classId: { $in: classOids }, isActive: true }).select('classId').lean() as Promise<any[]>) : [],
-      anyDay
-        ? (this.attendance.find({ classId: { $in: classOids }, date: dayBounds(period) }).select('studentId classId date').lean() as Promise<any[]>)
-        : [],
       anyDay
         ? (this.tracking.find({ classId: { $in: classOids }, date: dayBounds(period) }).select('classId date participation').lean() as Promise<any[]>)
         : [],
@@ -283,8 +280,18 @@ export class RemoteLearningStatsService {
         : [],
     ]);
 
-    // Students are counted in the class they are in now: a student who moved
-    // mid-term counts in her new class for the whole period.
+    // Fetch absences for the students in the current roster, regardless of
+    // the class stored on the absence. A transfer can leave an older absence
+    // pointing at the student's former class.
+    const absences: any[] = students.length
+      ? await this.attendance
+          .find({ studentId: { $in: students.map((s) => s._id) }, date: dayBounds(period) })
+          .select('studentId date')
+          .lean()
+      : [];
+
+    // Reporting convention: students are counted in their current class for
+    // the whole period. This is not a reconstruction of historical enrollment.
     const classOfStudent = new Map(students.map((s) => [id(s), id(s.classId)]));
     // exam_results carries no school, so it is kept to this school's students.
     const results: any[] = students.length
@@ -412,22 +419,44 @@ export class RemoteLearningStatsService {
       else tt.daysAbsentUnexcused++;
     }
 
-    // Student-days and absences.
-    for (const s of students) byClass.get(id(s.classId))!.students++;
+    // Student-days and absences. Build both sides from the same unique
+    // (student, date, current class) rows so neither duplicates nor stale
+    // classIds on old attendance records can inflate the numerator.
+    const countedStudentDays = new Set<string>();
+    const countedStudents = new Set<string>();
+    for (const s of students) {
+      const sid = id(s);
+      const classId = classOfStudent.get(sid)!;
+      if (!countedStudents.has(sid)) {
+        countedStudents.add(sid);
+        byClass.get(classId)!.students++;
+      }
+    }
     for (const day of days) {
       for (const classId of day.classIds) {
         const c = byClass.get(classId)!;
         c.days++;
-        c.studentDays += c.students;
-        both(day.date, (t) => (t.studentDays += c.students));
+      }
+      for (const s of students) {
+        const sid = id(s);
+        const classId = classOfStudent.get(sid)!;
+        if (!day.classIds.has(classId)) continue;
+        const key = `${sid}|${day.date}|${classId}`;
+        if (countedStudentDays.has(key)) continue;
+        countedStudentDays.add(key);
+        byClass.get(classId)!.studentDays++;
+        both(day.date, (t) => t.studentDays++);
       }
     }
+    const countedAbsences = new Set<string>();
     for (const a of absences) {
-      const classId = id(a.classId);
+      const sid = id(a.studentId);
+      const classId = classOfStudent.get(sid);
       const date = dayKey(a.date);
-      // Only the students counted in studentDays: an absence of a student who
-      // has since left would push the rate past what it can be.
-      if (!classOfStudent.has(id(a.studentId)) || !inScope(classId, date)) continue;
+      if (!classId || !inScope(classId, date)) continue;
+      const key = `${sid}|${date}|${classId}`;
+      if (!countedStudentDays.has(key) || countedAbsences.has(key)) continue;
+      countedAbsences.add(key);
       both(date, (t) => t.absences++);
       byClass.get(classId)!.studentAbsences++;
     }
