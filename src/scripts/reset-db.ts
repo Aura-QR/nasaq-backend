@@ -1,22 +1,29 @@
 import * as mongoose from 'mongoose';
 import * as dotenv from 'dotenv';
 import * as bcrypt from 'bcrypt';
+import { checkDatabaseName, checkResetPreconditions } from './reset-db.guard';
 
 dotenv.config();
 
-const mongoUri = process.env.MONGODB_URI;
+// Everything that can be checked without a connection is checked here, before
+// connecting: the --confirm-drop flag, NODE_ENV and the seed's credentials.
+const preconditions = checkResetPreconditions(process.argv.slice(2), process.env);
 
-if (!mongoUri) {
-  console.error('❌ Error: MONGODB_URI is not set in environment variables.');
+if (preconditions.ok === false) {
+  for (const error of preconditions.errors) {
+    console.error(`❌ ${error}`);
+  }
   process.exit(1);
 }
 
-// Credentials Configuration
-const SUPER_ADMIN_EMAIL = process.env.SUPER_ADMIN_EMAIL || 'qraura0@gmail.com';
-const SUPER_ADMIN_PASSWORD = process.env.SUPER_ADMIN_PASSWORD || 'Aura#2026';
-const SUPER_ADMIN_NAME = process.env.SUPER_ADMIN_NAME || 'Super Admin';
+const { mongoUri, confirmDrop } = preconditions.settings;
 
-const DEFAULT_PASSWORD = process.env.DEFAULT_TEST_PASSWORD || 'Password123!';
+// Credentials Configuration: from the environment only, never defaults.
+const SUPER_ADMIN_EMAIL = preconditions.settings.superAdminEmail;
+const SUPER_ADMIN_PASSWORD = preconditions.settings.superAdminPassword;
+const SUPER_ADMIN_NAME = preconditions.settings.superAdminName;
+
+const DEFAULT_PASSWORD = preconditions.settings.defaultPassword;
 
 async function resetAndSeed() {
   try {
@@ -28,7 +35,15 @@ async function resetAndSeed() {
       throw new Error('Failed to connect to MongoDB database instance.');
     }
 
-    console.log('⚠️ Dropping all existing database collections and data...');
+    // The database this connection opened must be the one the operator named.
+    const mismatch = checkDatabaseName(db.databaseName, confirmDrop);
+    if (mismatch) {
+      console.error(`❌ ${mismatch}`);
+      await mongoose.disconnect();
+      process.exit(1);
+    }
+
+    console.log(`⚠️ Dropping all existing database collections and data in "${db.databaseName}"...`);
     await db.dropDatabase();
     console.log('✅ Database dropped successfully.');
 

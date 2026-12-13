@@ -81,22 +81,33 @@ npm run build
 
 ## 🗄️ Database Reset & Multi-Role Seeding
 
-To completely clear all data in the MongoDB database and seed a fresh development/testing environment with all 6 user roles and linked academic data, run:
+To completely clear all data in a **local** MongoDB database and seed a fresh development/testing environment with all 6 user roles and linked academic data:
+
+1. Set `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_PASSWORD` and `DEFAULT_TEST_PASSWORD` in your local `.env` or in the shell. The script has no default credentials. `SUPER_ADMIN_NAME` is optional.
+2. Name the database to drop. It is the database `MONGODB_URI` opens: `nasaq-db` for `mongodb://localhost:27017/nasaq-db`. A URI with no database name opens `test`.
 
 ```bash
-npm run db:reset
+npm run db:reset -- --confirm-drop=<database name>
 ```
+
+The script refuses, and drops nothing, when:
+
+- `--confirm-drop` is missing, or names a different database from the one it connected to;
+- `NODE_ENV` is `production`;
+- any of the three credential variables above is not set.
+
+Never point it at a production database.
 
 ### Seeded Credentials Summary
 
 | Role | Identifier / Email | Password | School Slug |
 | :--- | :--- | :--- | :--- |
-| **SUPER_ADMIN** | `qraura0@gmail.com` | `Aura#2026` | N/A (Platform Admin) |
-| **OWNER** | `owner@nasaq.com` or `owner` | `Password123!` | `nasaq-demo` |
-| **MANAGER** | `manager@nasaq.com` or `manager` | `Password123!` | `nasaq-demo` |
-| **SUPERVISOR** | `supervisor@nasaq.com` or `supervisor` | `Password123!` | `nasaq-demo` |
-| **TEACHER** | `teacher@nasaq.com` | `Password123!` | `nasaq-demo` |
-| **STUDENT** | `student@nasaq.com` | `Password123!` | `nasaq-demo` |
+| **SUPER_ADMIN** | `$SUPER_ADMIN_EMAIL` | `$SUPER_ADMIN_PASSWORD` | N/A (Platform Admin) |
+| **OWNER** | `owner@nasaq.com` or `owner` | `$DEFAULT_TEST_PASSWORD` | `nasaq-demo` |
+| **MANAGER** | `manager@nasaq.com` or `manager` | `$DEFAULT_TEST_PASSWORD` | `nasaq-demo` |
+| **SUPERVISOR** | `supervisor@nasaq.com` or `supervisor` | `$DEFAULT_TEST_PASSWORD` | `nasaq-demo` |
+| **TEACHER** | `teacher@nasaq.com` | `$DEFAULT_TEST_PASSWORD` | `nasaq-demo` |
+| **STUDENT** | `student@nasaq.com` | `$DEFAULT_TEST_PASSWORD` | `nasaq-demo` |
 
 ### Seeded Relational Data
 
