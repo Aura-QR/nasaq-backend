@@ -46,9 +46,3 @@ export function nextLessonDate(
   return lessonDateFor(next, valid[0].dayOfWeek);
 }
 
-/** `YYYY-MM-DD` of a stored date, or null. Dates here are calendar days. */
-export function dayKey(value: Date | string | null | undefined): string | null {
-  if (!value) return null;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(0, 10);
-}

@@ -1,4 +1,4 @@
-import { normalizeDate } from '../attendance/attendance.utils';
+import { normalizeDate } from '../common/utils/calendar-day.util';
 import {
   BadRequestException,
   ConflictException,

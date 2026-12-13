@@ -19,7 +19,7 @@ import { Lecture } from '../lectures/schemas/lecture.schema';
 import { Class } from '../classes/schemas/class.schema';
 import { HomeworkService } from './homework.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { dayKey } from './homework-due';
+import { dayKeyOrNull } from '../common/utils/calendar-day.util';
 import { todayAtSchool } from '../common/utils/school-date.util';
 
 /** What a student may hand in: photos of the notebook, or a PDF. */
@@ -125,7 +125,7 @@ export class HomeworkSubmissionService {
   }
 
   private async dueKeyOf(resource: any, prep: any): Promise<string | null> {
-    return dayKey(resource.dueAt ?? (await this.homework.dueDateFor(prep)));
+    return dayKeyOrNull(resource.dueAt ?? (await this.homework.dueDateFor(prep)));
   }
 
   /** Active students of a class, by either source of where a student sits. */
@@ -313,7 +313,7 @@ export class HomeworkSubmissionService {
         subjectName: names.get(id(prep.subject)) ?? '',
         classId: classOfPrep.get(id(prep)) ?? '',
         className: className.get(classOfPrep.get(id(prep)) ?? '') ?? '',
-        dueAt: dayKey(r.dueAt ?? due.get(id(prep)) ?? null),
+        dueAt: dayKeyOrNull(r.dueAt ?? due.get(id(prep)) ?? null),
         students: classSize.get(classOfPrep.get(id(prep)) ?? '') ?? 0,
         submitted,
         toReview: t.submitted ?? 0,

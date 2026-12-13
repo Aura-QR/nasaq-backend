@@ -6,7 +6,8 @@ import { PreparationResource } from './schemas/preparation-resource.schema';
 import { Lecture } from '../lectures/schemas/lecture.schema';
 import { SubjectOffering } from '../subject-offerings/schemas/subject-offering.schema';
 import { Teacher } from '../teachers/schemas/teacher.schema';
-import { dayKey, nextLessonDate } from './homework-due';
+import { nextLessonDate } from './homework-due';
+import { dayKeyOrNull } from '../common/utils/calendar-day.util';
 import { lessonDateFor, parseDateOnly } from './utils/week.util';
 
 /** Preparations a student may see; the same rule as the lesson page. */
@@ -146,8 +147,8 @@ export class HomeworkService {
         subjectName: names.get(id(prep.subject)) ?? '',
         teacherName: teacherName.get(id(prep.submittedBy)) ?? '',
         lessonTitle: prep.lessonTitle ?? '',
-        assignedOn: dayKey(lessonDateFor(prep.weekOf, lectureDay.get(id(prep.lecture)) ?? prep.lecture?.dayOfWeek)),
-        dueAt: dayKey(due),
+        assignedOn: dayKeyOrNull(lessonDateFor(prep.weekOf, lectureDay.get(id(prep.lecture)) ?? prep.lecture?.dayOfWeek)),
+        dueAt: dayKeyOrNull(due),
         totalGrade: r.totalGrade ?? null,
         link: r.link ?? '',
         files: Array.isArray(r.files) ? r.files : [],
@@ -167,7 +168,7 @@ export class HomeworkService {
     if (!Types.ObjectId.isValid(id(classId)) || !Types.ObjectId.isValid(id(offeringId))) return [];
     let day: Date;
     try { day = parseDateOnly(date); } catch { return []; }
-    const key = dayKey(day);
+    const key = dayKeyOrNull(day);
     const from = new Date(day);
     from.setUTCDate(from.getUTCDate() - 14);
 
@@ -187,7 +188,7 @@ export class HomeworkService {
       preps.filter((p) => rows.some((r) => id(r.preparationId) === id(p) && !r.dueAt)),
     );
     return rows
-      .filter((r) => dayKey(r.dueAt ?? computed.get(id(r.preparationId))) === key)
+      .filter((r) => dayKeyOrNull(r.dueAt ?? computed.get(id(r.preparationId))) === key)
       .map((r) => ({
         _id: id(r),
         preparationId: id(r.preparationId),

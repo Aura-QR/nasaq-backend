@@ -1,5 +1,5 @@
 import { Model, Types } from 'mongoose';
-import { normalizeDate } from '../attendance/attendance.utils';
+import { normalizeDate } from '../common/utils/calendar-day.util';
 
 /**
  * May a teacher act on a period because she is covering it today?

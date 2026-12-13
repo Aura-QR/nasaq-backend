@@ -11,7 +11,8 @@ import { schoolNow } from '../teacher-attendance/teacher-presence.util';
 import { currentScope, pickCurrentTerm } from '../terms/current-scope.util';
 import { GradeRegisterService } from '../grade-register/grade-register.service';
 import { gradingSystemOf } from '../grade-register/grading-system.util';
-import { AbsenceDay, dayKey, gradeFigures, overLimit, studentRow } from './class-record.util';
+import { AbsenceDay, gradeFigures, overLimit, studentRow } from './class-record.util';
+import { dayKey } from '../common/utils/calendar-day.util';
 
 const ADMIN_ROLES = ['OWNER', 'SUPERVISOR', 'MANAGER', 'SUPER_ADMIN'];
 const MAX_DAYS = 120;

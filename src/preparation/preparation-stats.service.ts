@@ -7,7 +7,9 @@ import { Exam } from '../exams/schemas/exam.schema';
 import { ExamType } from '../exams/enums/exam-type.enum';
 import { Teacher } from '../teachers/schemas/teacher.schema';
 import { StatsPeriodQueryDto } from '../common/dto/stats-period-query.dto';
-import { dayKey, instantBounds, resolveStatsPeriod, schoolDayKey } from '../common/utils/stats-period.util';
+import { instantBounds, resolveStatsPeriod } from '../common/utils/stats-period.util';
+import { dayKey } from '../common/utils/calendar-day.util';
+import { schoolDayKey } from '../common/utils/school-date.util';
 
 const id = (v: any) => String(v?._id ?? v ?? '');
 

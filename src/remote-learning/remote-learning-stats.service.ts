@@ -25,11 +25,11 @@ import { countableDay } from '../teacher-attendance/teacher-presence.util';
 import {
   StatsPeriod,
   dayBounds,
-  dayKey,
   instantBounds,
   resolveStatsPeriod,
-  schoolDayKey,
 } from '../common/utils/stats-period.util';
+import { dayKey } from '../common/utils/calendar-day.util';
+import { schoolDayKey } from '../common/utils/school-date.util';
 import { RemoteStatsQueryDto } from './dto';
 
 const DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];

@@ -18,10 +18,10 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { PermissionsService } from '../permissions/permissions.service';
 import { adminsWhoCanRead } from '../notifications/admin-audience';
 import {
-  normalizeDate,
   resolveDaySchedule,
   workingDatesBetween,
 } from '../attendance/attendance.utils';
+import { normalizeDate } from '../common/utils/calendar-day.util';
 import { schoolDayHasEnded, schoolNow, worksOn } from './teacher-presence.util';
 import {
   ListAbsenceExcusesDto,

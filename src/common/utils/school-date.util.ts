@@ -15,6 +15,14 @@
  */
 export const SCHOOL_TIME_ZONE = 'Asia/Riyadh';
 
+/** The school's calendar day. en-CA formats as YYYY-MM-DD, which parseDateOnly accepts directly. */
+const schoolDayFormat = new Intl.DateTimeFormat('en-CA', {
+  timeZone: SCHOOL_TIME_ZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
 /**
  * Today's calendar date where the school is, not where the server is.
  *
@@ -23,11 +31,13 @@ export const SCHOOL_TIME_ZONE = 'Asia/Riyadh';
  * 2am Riyadh would be filed under yesterday and vanish from today's sheet.
  */
 export function todayAtSchool(now: Date = new Date()): string {
-  // en-CA formats as YYYY-MM-DD, which parseDateOnly accepts directly.
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: SCHOOL_TIME_ZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(now);
+  return schoolDayFormat.format(now);
 }
+
+/**
+ * `YYYY-MM-DD` of an instant (createdAt, startedAt, dueAt) as the school's
+ * calendar reads it. A submission at 23:30 Riyadh is that day's, not the
+ * next UTC day's. Also right for a date stored at UTC midnight, which is
+ * 03:00 the same day in Riyadh.
+ */
+export const schoolDayKey = (d: Date | string): string => schoolDayFormat.format(new Date(d));

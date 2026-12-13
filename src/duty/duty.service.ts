@@ -12,6 +12,7 @@ import { Model } from 'mongoose';
 import * as mongoose from 'mongoose';
 import { EARLY_LEAVE_ONLY, LeaveRequest } from './schemas/leave-request.schema';
 import { resolveDaySchedule, workingDatesBetween } from '../attendance/attendance.utils';
+import { dayKeyOrNull } from '../common/utils/calendar-day.util';
 import { schoolNow, worksOn } from '../teacher-attendance/teacher-presence.util';
 import { DutySupervisor } from './schemas/duty-supervisor.schema';
 import {
@@ -78,10 +79,6 @@ function dayStart(value: string | Date): Date {
   return new Date(
     Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth(), parsed.getUTCDate()),
   );
-}
-
-function toDateOnly(value: Date | null | undefined): string | null {
-  return value ? value.toISOString().slice(0, 10) : null;
 }
 
 /** An administrator is known by name when one was given, else by username. */
@@ -191,7 +188,7 @@ export class DutyService {
   }
 
   private static rangeLabel(dates: Date[]): string {
-    const labels = dates.map((d) => toDateOnly(d) as string).sort();
+    const labels = dates.map((d) => dayKeyOrNull(d) as string).sort();
     return labels.length > 1 ? `${labels[0]} إلى ${labels[labels.length - 1]}` : labels[0] ?? '';
   }
 
@@ -229,7 +226,7 @@ export class DutyService {
       .exec();
     const reviewed = existing.find((r) => r.status !== 'pending');
     if (reviewed) {
-      throw new BadRequestException(`يوجد طلب مراجَع بتاريخ ${toDateOnly(reviewed.date)}`);
+      throw new BadRequestException(`يوجد طلب مراجَع بتاريخ ${dayKeyOrNull(reviewed.date)}`);
     }
 
     const byStaff = user?.role !== 'TEACHER';
@@ -252,11 +249,11 @@ export class DutyService {
     };
 
     // A pending request on one of these days becomes this one.
-    const taken = new Set(existing.map((r) => toDateOnly(r.date)));
+    const taken = new Set(existing.map((r) => dayKeyOrNull(r.date)));
     if (existing.length) {
       await this.leaveModel.updateMany({ _id: { $in: existing.map((r) => r._id) } }, { $set: fields }).exec();
     }
-    const fresh = days.filter((d) => !taken.has(toDateOnly(d)));
+    const fresh = days.filter((d) => !taken.has(dayKeyOrNull(d)));
     if (fresh.length) {
       await this.leaveModel.insertMany(
         fresh.map((date) => ({ teacherId: teacher._id, teacherName: teacher.name ?? '', date, ...fields })),
@@ -278,7 +275,7 @@ export class DutyService {
             leaveRequestId: String(rows[0]?._id),
             groupId: String(groupId),
             kind: 'full_day',
-            dates: rows.map((r) => toDateOnly(r.date)),
+            dates: rows.map((r) => dayKeyOrNull(r.date)),
             status: 'approved',
           },
         });
@@ -291,7 +288,7 @@ export class DutyService {
 
     return {
       message: byStaff ? 'تم تسجيل الغياب المسبق' : 'تم إرسال طلب الغياب',
-      data: rows.map((r) => ({ ...r, date: toDateOnly(r.date), groupDays: rows.length })),
+      data: rows.map((r) => ({ ...r, date: dayKeyOrNull(r.date), groupDays: rows.length })),
       groupId: String(groupId),
     };
   }
@@ -320,7 +317,7 @@ export class DutyService {
             kind: 'full_day',
             teacherId: String(teacher._id),
             teacherName: teacher.name ?? '',
-            dates: rows.map((r) => toDateOnly(r.date)),
+            dates: rows.map((r) => dayKeyOrNull(r.date)),
           },
         }),
       ),
@@ -341,7 +338,7 @@ export class DutyService {
     return rows
       .map((r) => ({
         substitutionId: String(r._id),
-        date: toDateOnly(r.date),
+        date: dayKeyOrNull(r.date),
         slot: r.lectureId?.slot ?? null,
         substituteTeacherName: r.substituteTeacherName ?? '',
       }))
@@ -374,7 +371,7 @@ export class DutyService {
       const recipients = (await adminsWhoCanRead(admins as any[], 'duty', schoolId, this.permissions)).filter(
         (id) => id !== actor,
       );
-      const dateLabel = toDateOnly(request.date);
+      const dateLabel = dayKeyOrNull(request.date);
       await Promise.all(
         recipients.map((recipientId) =>
           this.notifications.notify({
@@ -450,7 +447,7 @@ export class DutyService {
 
     return rows.map((row: any) => ({
       ...row,
-      date: toDateOnly(row.date),
+      date: dayKeyOrNull(row.date),
       kind: row.kind ?? 'early_leave',
       groupId: row.groupId ? String(row.groupId) : null,
       groupDays: row.groupId ? sizes.get(String(row.groupId)) ?? 1 : 1,
@@ -491,7 +488,7 @@ export class DutyService {
             ? 'تمت الموافقة على استئذانك'
             : 'تم رفض طلب الاستئذان',
         body: [
-          toDateOnly(request.date),
+          dayKeyOrNull(request.date),
           `انصراف ${request.leaveAt}`,
           request.reviewNote,
         ]
@@ -499,7 +496,7 @@ export class DutyService {
           .join(' · '),
         data: {
           leaveRequestId: String(request._id),
-          date: toDateOnly(request.date),
+          date: dayKeyOrNull(request.date),
           status: dto.status,
         },
       });
@@ -546,7 +543,7 @@ export class DutyService {
           leaveRequestId: String(request._id),
           groupId: String(request.groupId),
           kind: request.kind ?? 'early_leave',
-          dates: rows.map((r) => toDateOnly(r.date)),
+          dates: rows.map((r) => dayKeyOrNull(r.date)),
           status: dto.status,
         },
       });
@@ -567,7 +564,7 @@ export class DutyService {
           : dto.status === 'rejected'
             ? 'تم رفض الغياب'
             : 'تم إرجاع الطلب للمراجعة',
-      data: updated.map((r) => ({ ...r, date: toDateOnly(r.date), groupDays: updated.length })),
+      data: updated.map((r) => ({ ...r, date: dayKeyOrNull(r.date), groupDays: updated.length })),
       affectedCovers,
     };
   }
@@ -616,7 +613,7 @@ export class DutyService {
     return {
       message: request.kind === 'full_day' ? 'تم إلغاء الغياب المسبق' : 'تم إلغاء طلب الاستئذان',
       data: request,
-      cancelled: rows.map((r) => ({ _id: String(r._id), date: toDateOnly(r.date) })),
+      cancelled: rows.map((r) => ({ _id: String(r._id), date: dayKeyOrNull(r.date) })),
       affectedCovers,
     };
   }
@@ -703,7 +700,7 @@ export class DutyService {
     // supervisor. The manager sets the roster in the morning and the teacher,
     // who has no reason to open a screen they were not expecting, never finds
     // out the school is theirs to watch that day.
-    const dateLabel = toDateOnly(saved.date);
+    const dateLabel = dayKeyOrNull(saved.date);
     const added = ids.filter((id) => !before.has(id));
     const removed = [...before].filter((id) => !ids.includes(id));
 
@@ -730,7 +727,7 @@ export class DutyService {
 
     return {
       message: ids.length === 0 ? 'تم مسح مناوبة اليوم' : 'تم حفظ مناوبة اليوم',
-      data: { ...saved.toObject(), date: toDateOnly(saved.date) },
+      data: { ...saved.toObject(), date: dayKeyOrNull(saved.date) },
     };
   }
 
@@ -753,7 +750,7 @@ export class DutyService {
       .lean()
       .exec();
 
-    return rows.map((row: any) => ({ ...row, date: toDateOnly(row.date) }));
+    return rows.map((row: any) => ({ ...row, date: dayKeyOrNull(row.date) }));
   }
 
   // ────────────────────────────────────────────────── substitutions
@@ -862,7 +859,7 @@ export class DutyService {
       type: 'cover_assigned',
       title: 'لديك حصة احتياط',
       body: [
-        ahead ? `${WEEKDAY_AR[date.getUTCDay()]} ${toDateOnly(date)}` : toDateOnly(date),
+        ahead ? `${WEEKDAY_AR[date.getUTCDay()]} ${dayKeyOrNull(date)}` : dayKeyOrNull(date),
         `الحصة ${lecture.slot}`,
         classInfo?.name,
         absentTeacher?.name ? `بدلًا من ${absentTeacher.name}` : null,
@@ -872,14 +869,14 @@ export class DutyService {
       data: {
         substitutionId: String(saved._id),
         lectureId: String(lecture._id),
-        date: toDateOnly(date),
+        date: dayKeyOrNull(date),
         slot: lecture.slot,
       },
     });
 
     return {
       message: `تم تكليف ${substitute.name} بالحصة`,
-      data: { ...saved.toObject(), date: toDateOnly(saved.date) },
+      data: { ...saved.toObject(), date: dayKeyOrNull(saved.date) },
     };
   }
 
@@ -972,8 +969,8 @@ export class DutyService {
       recipientId: (removed as any).substituteTeacherId,
       type: 'cover_removed',
       title: 'تم إلغاء حصة احتياطي',
-      body: toDateOnly((removed as any).date) ?? '',
-      data: { date: toDateOnly((removed as any).date) },
+      body: dayKeyOrNull((removed as any).date) ?? '',
+      data: { date: dayKeyOrNull((removed as any).date) },
     });
 
     return { message: 'تم إلغاء التكليف', data: removed };
@@ -1000,7 +997,7 @@ export class DutyService {
       .lean()
       .exec();
 
-    return rows.map((row: any) => ({ ...row, date: toDateOnly(row.date) }));
+    return rows.map((row: any) => ({ ...row, date: dayKeyOrNull(row.date) }));
   }
 
   /**
@@ -1093,7 +1090,7 @@ export class DutyService {
     const slots = [...ownSlots, ...coverSlots].sort((a, b) => a.slot - b.slot);
 
     return {
-      date: toDateOnly(date),
+      date: dayKeyOrNull(date),
       dayOfWeek: weekday,
       // A full_day leave (planned absence) excuses every period: fromSlot null.
       leave: approvedLeave
@@ -1200,7 +1197,7 @@ export class DutyService {
     for (const record of attendance) {
       const id = String(record.teacherId);
       if (!presentDays.has(id)) presentDays.set(id, new Set());
-      presentDays.get(id).add(toDateOnly(record.date) ?? '');
+      presentDays.get(id).add(dayKeyOrNull(record.date) ?? '');
     }
     for (const [id, days] of presentDays) {
       const teacher = rows.get(id);
@@ -1228,13 +1225,13 @@ export class DutyService {
 
     const byDay = new Map<string, number>();
     for (const substitution of substitutions) {
-      const key = toDateOnly(substitution.date) ?? '';
+      const key = dayKeyOrNull(substitution.date) ?? '';
       byDay.set(key, (byDay.get(key) ?? 0) + 1);
     }
 
     return {
-      from: toDateOnly(start),
-      to: toDateOnly(end),
+      from: dayKeyOrNull(start),
+      to: dayKeyOrNull(end),
       totals: {
         coverAssigned: totalCovered,
         teachersWhoCovered: carriers.length,
@@ -1275,7 +1272,7 @@ export class DutyService {
     const daySchedule = resolveDaySchedule(settings, date);
     if (!daySchedule.isWorkingDay) {
       return {
-        date: toDateOnly(date),
+        date: dayKeyOrNull(date),
         dayOfWeek: weekday,
         isWorkingDay: false,
         isFuture,
@@ -1532,7 +1529,7 @@ export class DutyService {
     const supervisors = await this.supervisorModel.findOne({ date }).lean().exec();
 
     return {
-      date: toDateOnly(date),
+      date: dayKeyOrNull(date),
       dayOfWeek: weekday,
       termId: scope.termId ? String(scope.termId) : null,
       isWorkingDay: true,

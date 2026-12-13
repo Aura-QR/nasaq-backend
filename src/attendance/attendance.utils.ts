@@ -21,13 +21,6 @@ export function calculateHaversineDistance(
   return Math.round(R * c);
 }
 
-export function normalizeDate(dateInput?: string | Date): Date {
-  const d = dateInput ? new Date(dateInput) : new Date();
-  return new Date(
-    Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()),
-  );
-}
-
 /** Resolve a wall-clock time using the offset on that date, including DST.
  * Ambiguous/nonexistent local times need an explicit ISO offset instead.
  */

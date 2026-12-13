@@ -54,7 +54,6 @@ import { TeacherAttendance } from './schemas/teacher-attendance.schema';
 
 import {
   calculateHaversineDistance,
-  normalizeDate,
   parseCheckInTime,
   computeLateMinutes,
   computeEarlyLeaveMinutes,
@@ -62,6 +61,7 @@ import {
   workingDatesBetween,
   extractClientIp,
 } from '../attendance/attendance.utils';
+import { normalizeDate } from '../common/utils/calendar-day.util';
 
 // Preserve existing imports from this service for callers and tests.
 export * from '../attendance/attendance.utils';

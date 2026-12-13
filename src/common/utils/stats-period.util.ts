@@ -1,7 +1,8 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Connection, Types } from 'mongoose';
 import { currentScope, currentTermFilter } from '../../terms/current-scope.util';
-import { SCHOOL_TIME_ZONE } from './school-date.util';
+import { dayKey } from './calendar-day.util';
+import { schoolDayKey } from './school-date.util';
 
 /**
  * The period a statistics report covers, shared by the platform statistics
@@ -52,24 +53,6 @@ export interface StatsPeriod {
    */
   terms: PeriodTerm[];
 }
-
-/** `YYYY-MM-DD` of a date kept at UTC midnight (attendance, remote days, weekOf). */
-export const dayKey = (d: Date | string) => new Date(d).toISOString().slice(0, 10);
-
-const schoolDayFormat = new Intl.DateTimeFormat('en-CA', {
-  timeZone: SCHOOL_TIME_ZONE,
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-});
-
-/**
- * `YYYY-MM-DD` of an instant (createdAt, startedAt, dueAt) as the school's
- * calendar reads it. A submission at 23:30 Riyadh is that day's, not the
- * next UTC day's. Also right for a date stored at UTC midnight, which is
- * 03:00 the same day in Riyadh.
- */
-export const schoolDayKey = (d: Date | string) => schoolDayFormat.format(new Date(d));
 
 const atMidnight = (key: string) => new Date(`${key}T00:00:00.000Z`);
 

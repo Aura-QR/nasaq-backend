@@ -10,8 +10,6 @@ export interface AbsenceDay {
   excuseStatus: 'pending' | 'accepted' | 'rejected' | null;
 }
 
-export const dayKey = (d: Date | string) => new Date(d).toISOString().slice(0, 10);
-
 /**
  * One student's row across the school days.
  *

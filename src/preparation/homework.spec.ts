@@ -1,5 +1,6 @@
 import mongoose, { Model, Types } from 'mongoose';
-import { nextLessonDate, dayKey } from './homework-due';
+import { nextLessonDate } from './homework-due';
+import { dayKeyOrNull } from '../common/utils/calendar-day.util';
 import { HomeworkService } from './homework.service';
 import { LessonContentService } from './lesson-content.service';
 import { PreparationContentService } from './preparation-content.service';
@@ -19,19 +20,19 @@ describe('nextLessonDate', () => {
   const tueLate = { dayOfWeek: 'tuesday', slot: 5 };
 
   it('is the next lesson later in the same week', () => {
-    expect(dayKey(nextLessonDate(WEEK, sun, [sun, tue]))).toBe('2026-11-10');
+    expect(dayKeyOrNull(nextLessonDate(WEEK, sun, [sun, tue]))).toBe('2026-11-10');
   });
 
   it('counts a later period on the same day', () => {
-    expect(dayKey(nextLessonDate(WEEK, tue, [tue, tueLate]))).toBe('2026-11-10');
+    expect(dayKeyOrNull(nextLessonDate(WEEK, tue, [tue, tueLate]))).toBe('2026-11-10');
   });
 
   it('wraps to the first lesson of next week', () => {
-    expect(dayKey(nextLessonDate(WEEK, tue, [sun, tue]))).toBe('2026-11-15');
+    expect(dayKeyOrNull(nextLessonDate(WEEK, tue, [sun, tue]))).toBe('2026-11-15');
   });
 
   it('is the same day next week when the subject meets once', () => {
-    expect(dayKey(nextLessonDate(WEEK, sun, [sun]))).toBe('2026-11-15');
+    expect(dayKeyOrNull(nextLessonDate(WEEK, sun, [sun]))).toBe('2026-11-15');
   });
 
   it('is null without a week or a valid day', () => {
@@ -100,14 +101,14 @@ describe('HomeworkService', () => {
   it('dates homework set on Sunday for Tuesday', async () => {
     const prep = await prepOn(sunday);
     const due = await asTenant(() => service.dueDateFor(prep));
-    expect(dayKey(due)).toBe('2026-11-10');
+    expect(dayKeyOrNull(due)).toBe('2026-11-10');
   });
 
   it('uses the preparation\'s snapshot when the lecture was removed from the timetable', async () => {
     const snapshot = { _id: new Types.ObjectId(), classId, subjectOfferingId: offeringId, termId, dayOfWeek: 'sunday', slot: 2 };
     const prep = await prepOn({ _id: snapshot._id }, { lecture: snapshot });
     const due = await asTenant(() => service.dueDateFor(prep));
-    expect(dayKey(due)).toBe('2026-11-10');
+    expect(dayKeyOrNull(due)).toBe('2026-11-10');
   });
 
   it('puts homework on the sheet of the day it is due, including old rows without a date', async () => {
@@ -151,7 +152,7 @@ describe('HomeworkService', () => {
       expect(result.data.resourceResults).toEqual([{ type: 'homework', status: 'created' }]);
       const saved: any = await asTenant(async () => await resources.findOne({ preparationId: prep._id }).lean());
       expect(saved).toMatchObject({ type: 'homework', title: 'حل تمارين ص ٤٥', description: 'التمرين ١ و٢' });
-      expect(dayKey(saved.dueAt)).toBe('2026-11-10');
+      expect(dayKeyOrNull(saved.dueAt)).toBe('2026-11-10');
     } finally {
       global.fetch = originalFetch;
     }
@@ -191,7 +192,7 @@ describe('HomeworkService', () => {
         type: 'homework', title: 'حل تمارين ص ٤٥', description: 'التمرين ١ و٢',
       }, teacher));
       expect(saved).toMatchObject({ type: 'homework', description: 'التمرين ١ و٢' });
-      expect(dayKey(saved.dueAt)).toBe('2026-11-10');
+      expect(dayKeyOrNull(saved.dueAt)).toBe('2026-11-10');
     });
 
     it('still creates enrichment and activity without text', async () => {

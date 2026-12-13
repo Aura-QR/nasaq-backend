@@ -13,12 +13,12 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { currentScope, currentTermFilter } from '../terms/current-scope.util';
 import { parseDateOnly } from '../preparation/utils/week.util';
 import { todayAtSchool } from '../common/utils/school-date.util';
+import { dayKey } from '../common/utils/calendar-day.util';
 import { CreateRemoteDayDto } from './dto';
 
 const DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const ADMIN_ROLES = ['OWNER', 'MANAGER', 'SUPERVISOR', 'SUPER_ADMIN'];
 const id = (v: any) => String(v?._id ?? v ?? '');
-const dayKey = (d: Date) => d.toISOString().slice(0, 10);
 
 /**
  * Remote learning without a meeting provider.

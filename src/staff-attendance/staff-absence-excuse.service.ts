@@ -15,11 +15,11 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { PermissionsService } from '../permissions/permissions.service';
 import { adminsWhoCanRead } from '../notifications/admin-audience';
 import {
-  normalizeDate,
   parseCheckInTime,
   resolveDaySchedule,
   workingDatesBetween,
 } from '../attendance/attendance.utils';
+import { normalizeDate } from '../common/utils/calendar-day.util';
 import { schoolDayHasEnded, schoolNow } from '../teacher-attendance/teacher-presence.util';
 import { ATTENDANCE_STAFF_ROLES } from './dto/staff-attendance.dto';
 import { settingsForStaff } from './staff-schedule.util';
