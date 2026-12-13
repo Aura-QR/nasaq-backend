@@ -13,6 +13,7 @@ import { FinancialRecordService } from './financial-record.service';
 import { getPagination } from '../pagination/common/paginationUtils';
 
 import { discountAmountFor, percentOf } from './discount-calc';
+import { validateObjectId } from '../common/utils/object-id.util';
 
 @Injectable()
 export class BusService {
@@ -22,17 +23,11 @@ export class BusService {
     private readonly financialRecordService: FinancialRecordService,
   ) {}
 
-  private validateObjectId(id: string, name = 'المعرف'): void {
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      throw new BadRequestException(`صيغة ${name} غير صحيحة`);
-    }
-  }
-
   private async getRecord(studentId: string, academicYearId?: string): Promise<StudentFinancialRecord> {
-    this.validateObjectId(studentId, 'الطالب');
+    validateObjectId(studentId, 'الطالب');
     const query: any = { studentId: new mongoose.Types.ObjectId(studentId) };
     if (academicYearId) {
-      this.validateObjectId(academicYearId, 'العام الدراسي');
+      validateObjectId(academicYearId, 'العام الدراسي');
       query.academicYearId = new mongoose.Types.ObjectId(academicYearId);
     }
     const record = await this.recordModel
@@ -57,8 +52,8 @@ export class BusService {
   }
 
   async enroll(studentId: string, dto: EnrollBusDto, academicYearId?: string) {
-    this.validateObjectId(studentId, 'الطالب');
-    this.validateObjectId(dto.busPlanId, 'خطة الباص');
+    validateObjectId(studentId, 'الطالب');
+    validateObjectId(dto.busPlanId, 'خطة الباص');
 
     const plan = await this.busPlanModel.findById(dto.busPlanId).exec();
     if (!plan || !plan.isActive) {
@@ -109,8 +104,8 @@ export class BusService {
   }
 
   async switchPlan(studentId: string, dto: SwitchBusPlanDto) {
-    this.validateObjectId(studentId, 'الطالب');
-    this.validateObjectId(dto.busPlanId, 'خطة الباص');
+    validateObjectId(studentId, 'الطالب');
+    validateObjectId(dto.busPlanId, 'خطة الباص');
 
     const record = await this.getRecord(studentId, dto.academicYearId);
 
@@ -158,13 +153,13 @@ export class BusService {
   }
 
   async findOne(studentId: string) {
-    this.validateObjectId(studentId, 'الطالب');
+    validateObjectId(studentId, 'الطالب');
     const record = await this.getRecord(studentId);
     return { message: 'تم استرجاع بيانات الباص بنجاح', data: record.bus };
   }
 
   async findProfile(studentId: string) {
-    this.validateObjectId(studentId, 'الطالب');
+    validateObjectId(studentId, 'الطالب');
     const record = await this.recordModel
       .findOne({ studentId: new mongoose.Types.ObjectId(studentId) })
       .populate('studentId', 'name email schoolEmail')

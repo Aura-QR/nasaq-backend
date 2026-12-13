@@ -8,6 +8,7 @@ import { Student } from '../students/schemas/student.schema';
 import { Class } from '../classes/schemas/class.schema';
 import { CreateAdditionalFeeDto } from './dto/create-additional-fee.dto';
 import { currentScope } from '../terms/current-scope.util';
+import { validateObjectId } from '../common/utils/object-id.util';
 
 @Injectable()
 export class AdditionalFeeService {
@@ -17,12 +18,6 @@ export class AdditionalFeeService {
     @InjectModel(Student.name) private studentModel: Model<Student>,
     @InjectModel(Class.name) private classModel: Model<Class>,
   ) {}
-
-  private validateObjectId(id: string, name = 'المعرف'): void {
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      throw new BadRequestException(`صيغة ${name} غير صحيحة`);
-    }
-  }
 
   /**
    * The students a fee reaches, and the one academic year it belongs to.
@@ -57,7 +52,7 @@ export class AdditionalFeeService {
     switch (dto.targetType) {
       case AdditionalFeeTarget.STUDENT: {
         if (!dto.targetId) throw new BadRequestException('targetId مطلوب عند الاستهداف بطالب');
-        this.validateObjectId(dto.targetId, 'الطالب');
+        validateObjectId(dto.targetId, 'الطالب');
         const student = await this.studentModel.findById(dto.targetId).lean().exec();
         if (!student) throw new NotFoundException('الطالب غير موجود');
         return [new mongoose.Types.ObjectId(dto.targetId)];
@@ -65,7 +60,7 @@ export class AdditionalFeeService {
 
       case AdditionalFeeTarget.CLASS: {
         if (!dto.targetId) throw new BadRequestException('targetId مطلوب عند الاستهداف بفصل');
-        this.validateObjectId(dto.targetId, 'الفصل');
+        validateObjectId(dto.targetId, 'الفصل');
         const cls = await this.classModel.findById(dto.targetId).lean().exec();
         if (!cls) throw new NotFoundException('الفصل غير موجود');
         const students = await this.studentModel
@@ -162,7 +157,7 @@ export class AdditionalFeeService {
   }
 
   async findOne(id: string) {
-    this.validateObjectId(id);
+    validateObjectId(id);
     const data = await this.additionalFeeModel.findById(id).exec();
     if (!data) throw new NotFoundException('الرسوم الإضافية غير موجودة');
     return { message: 'تم استرجاع الرسوم الإضافية بنجاح', data };
@@ -175,7 +170,7 @@ export class AdditionalFeeService {
    * payment is already out of `paidAmount`, so it does not block the delete.
    */
   async delete(id: string) {
-    this.validateObjectId(id);
+    validateObjectId(id);
     const feeId = new mongoose.Types.ObjectId(id);
     const paid = await this.recordModel
       .exists({ additionalFees: { $elemMatch: { additionalFeeId: feeId, paidAmount: { $gt: 0 } } } })
@@ -202,12 +197,12 @@ export class AdditionalFeeService {
     notes?: string,
     academicYearId?: string,
   ) {
-    this.validateObjectId(studentId, 'الطالب');
-    this.validateObjectId(feeId, 'الرسوم');
+    validateObjectId(studentId, 'الطالب');
+    validateObjectId(feeId, 'الرسوم');
 
     const query: any = { studentId: new mongoose.Types.ObjectId(studentId) };
     if (academicYearId) {
-      this.validateObjectId(academicYearId, 'العام الدراسي');
+      validateObjectId(academicYearId, 'العام الدراسي');
       query.academicYearId = new mongoose.Types.ObjectId(academicYearId);
     }
 

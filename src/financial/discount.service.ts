@@ -11,6 +11,7 @@ import { FinancialRecordService } from './financial-record.service';
 import { ApplyCustomDiscountDto } from './dto/apply-custom-discount.dto';
 import { BulkApplyDiscountDto } from './dto/bulk-apply-discount.dto';
 import { entryFrom, recomputeTuitionDiscounts, tuitionEntries } from './discount-calc';
+import { validateObjectId } from '../common/utils/object-id.util';
 
 @Injectable()
 export class DiscountService {
@@ -19,12 +20,6 @@ export class DiscountService {
     @InjectModel(StudentFinancialRecord.name) private recordModel: Model<StudentFinancialRecord>,
     private readonly financialRecordService: FinancialRecordService,
   ) {}
-
-  private validateObjectId(id: string): void {
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      throw new BadRequestException('صيغة المعرف غير صحيحة');
-    }
-  }
 
   /** What a bus or trip section records: one discount, priced against its fee. */
   private sectionSnapshot(discount: any, fee: number) {
@@ -66,14 +61,14 @@ export class DiscountService {
   }
 
   async findOne(id: string) {
-    this.validateObjectId(id);
+    validateObjectId(id);
     const data = await this.discountModel.findById(id).exec();
     if (!data) throw new NotFoundException('الخصم غير موجود');
     return { message: 'تم استرجاع الخصم بنجاح', data };
   }
 
   async update(id: string, dto: UpdateDiscountDto) {
-    this.validateObjectId(id);
+    validateObjectId(id);
     const current = await this.discountModel.findById(id).exec();
     if (!current) throw new NotFoundException('الخصم غير موجود');
     // Changing the template changes future applications only; discounts
@@ -87,7 +82,7 @@ export class DiscountService {
   }
 
   async delete(id: string) {
-    this.validateObjectId(id);
+    validateObjectId(id);
     const inUse = await this.recordModel.findOne({
       $or: [
         { 'tuition.discount.discountId': new mongoose.Types.ObjectId(id) },
@@ -103,10 +98,10 @@ export class DiscountService {
   }
 
   private async getRecord(studentId: string, academicYearId?: string): Promise<StudentFinancialRecord> {
-    this.validateObjectId(studentId);
+    validateObjectId(studentId);
     const query: any = { studentId: new mongoose.Types.ObjectId(studentId) };
     if (academicYearId) {
-      this.validateObjectId(academicYearId);
+      validateObjectId(academicYearId);
       query.academicYearId = new mongoose.Types.ObjectId(academicYearId);
     }
     const record = await this.recordModel.findOne(query).sort({ createdAt: -1 }).exec();
@@ -153,7 +148,7 @@ export class DiscountService {
    * without stopping the others.
    */
   async applyToTuitionBulk(discountId: string, dto: BulkApplyDiscountDto, adminId?: string) {
-    this.validateObjectId(discountId);
+    validateObjectId(discountId);
     const discount = await this.discountModel.findById(discountId).exec();
     if (!discount) throw new NotFoundException('الخصم غير موجود');
     if (!discount.isActive) throw new BadRequestException('هذا الخصم غير نشط');
@@ -198,7 +193,7 @@ export class DiscountService {
 
   /** Remove one discount from the tuition; the others stay. */
   async removeTuitionEntry(studentId: string, entryId: string, academicYearId?: string) {
-    this.validateObjectId(entryId);
+    validateObjectId(entryId);
     const record = await this.getRecord(studentId, academicYearId);
     const entries = tuitionEntries(record.tuition);
     // A discount applied before tuition carried several has no entry id; its
@@ -258,7 +253,7 @@ export class DiscountService {
   }
 
   async applyToTrip(studentId: string, tripId: string, dto: ApplyDiscountDto) {
-    this.validateObjectId(tripId);
+    validateObjectId(tripId);
     const record = await this.getRecord(studentId, dto.academicYearId);
 
     const trip = record.trips.find(t => (t as any)._id.toString() === tripId);
@@ -284,7 +279,7 @@ export class DiscountService {
   }
 
   async removeFromTrip(studentId: string, tripId: string, academicYearId?: string) {
-    this.validateObjectId(tripId);
+    validateObjectId(tripId);
     const record = await this.getRecord(studentId, academicYearId);
 
     const trip = record.trips.find(t => (t as any)._id.toString() === tripId);

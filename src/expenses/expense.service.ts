@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import * as mongoose from 'mongoose';
@@ -8,6 +8,7 @@ import { AcademicYear } from '../academic-years/schemas/academic-year.schema';
 import { CreateExpenseDto } from './dto/create-expense.dto';
 import { UpdateExpenseDto } from './dto/update-expense.dto';
 import { getPagination } from '../pagination/common/paginationUtils';
+import { validateObjectId } from '../common/utils/object-id.util';
 
 @Injectable()
 export class ExpenseService {
@@ -16,12 +17,6 @@ export class ExpenseService {
     @InjectModel(ExpenseCategory.name) private categoryModel: Model<ExpenseCategory>,
     @InjectModel(AcademicYear.name) private academicYearModel: Model<AcademicYear>,
   ) {}
-
-  private validateObjectId(id: string, name = 'المعرف'): void {
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      throw new BadRequestException(`صيغة ${name} غير صحيحة`);
-    }
-  }
 
   /*
    * Turn whatever the caller sent into the ObjectId the schema stores.
@@ -44,7 +39,7 @@ export class ExpenseService {
     academicYearName?: string,
   ): Promise<mongoose.Types.ObjectId | undefined> {
     if (academicYearId) {
-      this.validateObjectId(academicYearId, 'العام الدراسي');
+      validateObjectId(academicYearId, 'العام الدراسي');
       const year = await this.academicYearModel.findById(academicYearId).lean().exec();
       if (!year) throw new NotFoundException('العام الدراسي غير موجود');
       return new mongoose.Types.ObjectId(academicYearId);
@@ -64,7 +59,7 @@ export class ExpenseService {
   }
 
   async create(dto: CreateExpenseDto, adminId: string) {
-    this.validateObjectId(dto.categoryId, 'التصنيف');
+    validateObjectId(dto.categoryId, 'التصنيف');
     const category = await this.categoryModel.findById(dto.categoryId).lean().exec();
     if (!category) throw new NotFoundException('التصنيف غير موجود');
 
@@ -155,7 +150,7 @@ export class ExpenseService {
   }
 
   async findOne(id: string) {
-    this.validateObjectId(id, 'المصروف');
+    validateObjectId(id, 'المصروف');
     const data = await this.expenseModel
       .findById(id)
       .populate('categoryId', 'name description')
@@ -166,9 +161,9 @@ export class ExpenseService {
   }
 
   async update(id: string, dto: UpdateExpenseDto) {
-    this.validateObjectId(id, 'المصروف');
+    validateObjectId(id, 'المصروف');
     if (dto.categoryId) {
-      this.validateObjectId(dto.categoryId, 'التصنيف');
+      validateObjectId(dto.categoryId, 'التصنيف');
       const category = await this.categoryModel.findById(dto.categoryId).lean().exec();
       if (!category) throw new NotFoundException('التصنيف غير موجود');
     }
@@ -197,7 +192,7 @@ export class ExpenseService {
   }
 
   async delete(id: string) {
-    this.validateObjectId(id, 'المصروف');
+    validateObjectId(id, 'المصروف');
     const data = await this.expenseModel.findByIdAndDelete(id).exec();
     if (!data) throw new NotFoundException('المصروف غير موجود');
     return { message: 'تم حذف المصروف بنجاح' };

@@ -39,6 +39,7 @@ import { isActivityLecture } from '../subjects/activity.util';
 import { currentScope } from '../terms/current-scope.util';
 
 import { HomeworkService } from '../preparation/homework.service';
+import { validateObjectId } from '../common/utils/object-id.util';
 @Injectable()
 export class AttendanceService {
   private readonly logger = new Logger(AttendanceService.name);
@@ -562,7 +563,7 @@ export class AttendanceService {
    * absent for that date.
    */
   async getLectureSheet(lectureId: string, date: string, user?: any) {
-    this.validateObjectId(lectureId, 'Lecture ID');
+    validateObjectId(lectureId, 'Lecture ID', { showValue: true });
 
     const lecture = await this.lectureModel
       .findById(lectureId)
@@ -753,7 +754,7 @@ export class AttendanceService {
    * Updates an existing attendance record
    */
   async update(id: string, updateAttendanceDto: UpdateAttendanceDto, user?: any) {
-    this.validateObjectId(id, 'Attendance ID');
+    validateObjectId(id, 'Attendance ID', { showValue: true });
 
     await this.assertMayTouchRecord(user, id);
 
@@ -832,7 +833,7 @@ export class AttendanceService {
    * Deletes an attendance record by ID
    */
   async delete(id: string, user?: any) {
-    this.validateObjectId(id, 'Attendance ID');
+    validateObjectId(id, 'Attendance ID', { showValue: true });
 
     await this.assertMayTouchRecord(user, id);
 
@@ -869,19 +870,10 @@ export class AttendanceService {
   }
 
   /**
-   * Validates ObjectId format
-   */
-  private validateObjectId(id: string, fieldName: string) {
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      throw new BadRequestException(`صيغة ${fieldName} غير صحيحة: ${id}`);
-    }
-  }
-
-  /**
    * Validates and retrieves student by ID
    */
   private async validateAndGetStudent(studentId: string): Promise<Student> {
-    this.validateObjectId(studentId, 'Student ID');
+    validateObjectId(studentId, 'Student ID', { showValue: true });
     
     const student = await this.studentModel.findById(studentId);
     if (!student) {
@@ -894,7 +886,7 @@ export class AttendanceService {
    * Validates and retrieves class by ID
    */
   private async validateAndGetClass(classId: string): Promise<Class> {
-    this.validateObjectId(classId, 'Class ID');
+    validateObjectId(classId, 'Class ID', { showValue: true });
     
     const classData = await this.classModel.findById(classId);
     if (!classData) {

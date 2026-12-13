@@ -13,6 +13,7 @@ import { CreateFinancialTripDto } from './dto/create-financial-trip.dto';
 import { UpdateFinancialTripDto } from './dto/update-financial-trip.dto';
 import { EnrollTripStudentDto } from './dto/enroll-trip-student.dto';
 import { getPagination } from '../pagination/common/paginationUtils';
+import { validateObjectId } from '../common/utils/object-id.util';
 
 @Injectable()
 export class TripService {
@@ -22,17 +23,11 @@ export class TripService {
     private readonly financialRecordService: FinancialRecordService,
   ) {}
 
-  private validateObjectId(id: string, name = 'المعرف'): void {
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      throw new BadRequestException(`صيغة ${name} غير صحيحة`);
-    }
-  }
-
   private async getRecord(studentId: string, academicYearId?: string): Promise<StudentFinancialRecord> {
-    this.validateObjectId(studentId, 'الطالب');
+    validateObjectId(studentId, 'الطالب');
     const query: any = { studentId: new mongoose.Types.ObjectId(studentId) };
     if (academicYearId) {
-      this.validateObjectId(academicYearId, 'العام الدراسي');
+      validateObjectId(academicYearId, 'العام الدراسي');
       query.academicYearId = new mongoose.Types.ObjectId(academicYearId);
     }
     const record = await this.recordModel
@@ -59,7 +54,7 @@ export class TripService {
   }
 
   async updateTemplate(templateId: string, dto: UpdateFinancialTripDto) {
-    this.validateObjectId(templateId, 'الرحلة');
+    validateObjectId(templateId, 'الرحلة');
     const updated = await this.tripTemplateModel
       .findByIdAndUpdate(templateId, dto, { new: true })
       .exec();
@@ -80,7 +75,7 @@ export class TripService {
    * list and lookup, which already read active templates only.
    */
   async removeTemplate(templateId: string) {
-    this.validateObjectId(templateId, 'الرحلة');
+    validateObjectId(templateId, 'الرحلة');
     const template = await this.tripTemplateModel.findById(templateId).exec();
     if (!template || !template.isActive) throw new NotFoundException('الرحلة غير موجودة');
 
@@ -108,7 +103,7 @@ export class TripService {
   }
 
   async findTemplate(templateId: string) {
-    this.validateObjectId(templateId, 'الرحلة');
+    validateObjectId(templateId, 'الرحلة');
     const template = await this.tripTemplateModel
       .findById(templateId)
       .exec();
@@ -126,7 +121,7 @@ export class TripService {
   }
 
   async findTemplateStudents(templateId: string, filters: any = {}, pagination: any = {}) {
-    this.validateObjectId(templateId, 'الرحلة');
+    validateObjectId(templateId, 'الرحلة');
     const templateObjectId = new mongoose.Types.ObjectId(templateId);
 
     const query: any = {
@@ -180,7 +175,7 @@ export class TripService {
   }
 
   async findTemplateCandidates(templateId: string, filters: any = {}, pagination: any = {}) {
-    this.validateObjectId(templateId, 'الرحلة');
+    validateObjectId(templateId, 'الرحلة');
     const templateObjectId = new mongoose.Types.ObjectId(templateId);
 
     const query: any = {
@@ -232,8 +227,8 @@ export class TripService {
   }
 
   async enrollStudent(templateId: string, dto: EnrollTripStudentDto) {
-    this.validateObjectId(templateId, 'الرحلة');
-    this.validateObjectId(dto.studentId, 'الطالب');
+    validateObjectId(templateId, 'الرحلة');
+    validateObjectId(dto.studentId, 'الطالب');
 
     const template = await this.tripTemplateModel.findById(templateId).exec();
     if (!template || !template.isActive) throw new NotFoundException('الرحلة غير موجودة');
@@ -262,8 +257,8 @@ export class TripService {
   }
 
   async removeStudent(templateId: string, studentId: string) {
-    this.validateObjectId(templateId, 'الرحلة');
-    this.validateObjectId(studentId, 'الطالب');
+    validateObjectId(templateId, 'الرحلة');
+    validateObjectId(studentId, 'الطالب');
     const record = await this.getRecord(studentId);
 
     const tripIndex = record.trips.findIndex((t: any) => t.tripTemplateId?.toString() === templateId);
@@ -305,7 +300,7 @@ export class TripService {
   }
 
   async findOne(studentId: string, tripId: string, academicYearId?: string) {
-    this.validateObjectId(tripId, 'الرحلة');
+    validateObjectId(tripId, 'الرحلة');
     const record = await this.getRecord(studentId, academicYearId);
     const trip = record.trips.find(t => (t as any)._id.toString() === tripId);
     if (!trip) throw new NotFoundException('الرحلة غير موجودة');
@@ -313,7 +308,7 @@ export class TripService {
   }
 
   async pay(studentId: string, tripId: string, dto: RecordPaymentDto, adminId: string) {
-    this.validateObjectId(tripId, 'الرحلة');
+    validateObjectId(tripId, 'الرحلة');
     const record = await this.getRecord(studentId, dto.academicYearId);
 
     const trip = record.trips.find(t => (t as any)._id.toString() === tripId);
@@ -349,7 +344,7 @@ export class TripService {
   }
 
   async refund(studentId: string, tripId: string, dto: RefundPaymentDto, adminId: string) {
-    this.validateObjectId(tripId, 'الرحلة');
+    validateObjectId(tripId, 'الرحلة');
     const record = await this.getRecord(studentId, dto.academicYearId);
 
     const trip = record.trips.find(t => (t as any)._id.toString() === tripId);
@@ -405,7 +400,7 @@ export class TripService {
   }
 
   async delete(studentId: string, tripId: string, academicYearId?: string) {
-    this.validateObjectId(tripId, 'الرحلة');
+    validateObjectId(tripId, 'الرحلة');
     const record = await this.getRecord(studentId, academicYearId);
     const tripIndex = record.trips.findIndex(t => (t as any)._id.toString() === tripId);
     if (tripIndex === -1) throw new NotFoundException('الرحلة غير موجودة');

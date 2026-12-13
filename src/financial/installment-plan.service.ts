@@ -7,6 +7,7 @@ import { StudentFinancialRecord } from './schemas/student-financial-record.schem
 import { Discount } from './schemas/discount.schema';
 import { CreateInstallmentPlanDto } from './dto/create-installment-plan.dto';
 import { UpdateInstallmentPlanDto } from './dto/update-installment-plan.dto';
+import { validateObjectId } from '../common/utils/object-id.util';
 
 @Injectable()
 export class InstallmentPlanService {
@@ -16,12 +17,6 @@ export class InstallmentPlanService {
     @InjectModel(Discount.name) private discountModel: Model<Discount>,
   ) {}
 
-  private validateObjectId(id: string): void {
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      throw new BadRequestException('صيغة المعرف غير صحيحة');
-    }
-  }
-
   async create(dto: CreateInstallmentPlanDto, adminId: string) {
     if (dto.dueDates.length !== dto.numberOfInstallments) {
       throw new BadRequestException(
@@ -29,7 +24,7 @@ export class InstallmentPlanService {
       );
     }
     if (dto.linkedDiscountId) {
-      this.validateObjectId(dto.linkedDiscountId);
+      validateObjectId(dto.linkedDiscountId);
       const discount = await this.discountModel.findById(dto.linkedDiscountId).exec();
       if (!discount) throw new NotFoundException('الخصم المرتبط غير موجود');
     }
@@ -46,19 +41,19 @@ export class InstallmentPlanService {
   }
 
   async findOne(id: string) {
-    this.validateObjectId(id);
+    validateObjectId(id);
     const data = await this.planModel.findById(id).populate('linkedDiscountId', 'name percentage isActive').exec();
     if (!data) throw new NotFoundException('خطة التقسيط غير موجودة');
     return { message: 'تم استرجاع خطة التقسيط بنجاح', data };
   }
 
   async update(id: string, dto: UpdateInstallmentPlanDto) {
-    this.validateObjectId(id);
+    validateObjectId(id);
     const plan = await this.planModel.findById(id).exec();
     if (!plan) throw new NotFoundException('خطة التقسيط غير موجودة');
 
     if (dto.linkedDiscountId) {
-      this.validateObjectId(dto.linkedDiscountId);
+      validateObjectId(dto.linkedDiscountId);
       const discount = await this.discountModel.findById(dto.linkedDiscountId).exec();
       if (!discount) throw new NotFoundException('الخصم المرتبط غير موجود');
     }
@@ -79,7 +74,7 @@ export class InstallmentPlanService {
   }
 
   async setDefault(id: string) {
-    this.validateObjectId(id);
+    validateObjectId(id);
     const exists = await this.planModel.exists({ _id: id });
     if (!exists) throw new NotFoundException('خطة التقسيط غير موجودة');
 
@@ -92,7 +87,7 @@ export class InstallmentPlanService {
   }
 
   async delete(id: string) {
-    this.validateObjectId(id);
+    validateObjectId(id);
     const planId = new mongoose.Types.ObjectId(id);
     const inUse = await this.recordModel.findOne({
       $or: [

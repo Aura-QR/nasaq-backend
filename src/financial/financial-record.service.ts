@@ -18,6 +18,7 @@ import { FeeStatus, PaymentStatus } from './enums/payment-status.enum';
 import { getPagination } from '../pagination/common/paginationUtils';
 
 import { entryFrom, recomputeTuitionDiscounts } from './discount-calc';
+import { validateObjectId } from '../common/utils/object-id.util';
 
 @Injectable()
 export class FinancialRecordService {
@@ -69,17 +70,11 @@ export class FinancialRecordService {
     );
   }
 
-  private validateObjectId(id: string, name = 'المعرف'): void {
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      throw new BadRequestException(`صيغة ${name} غير صحيحة`);
-    }
-  }
-
   private buildStudentQuery(studentId: string, academicYearId?: string): any {
-    this.validateObjectId(studentId, 'الطالب');
+    validateObjectId(studentId, 'الطالب');
     const query: any = { studentId: new mongoose.Types.ObjectId(studentId) };
     if (academicYearId) {
-      this.validateObjectId(academicYearId, 'العام الدراسي');
+      validateObjectId(academicYearId, 'العام الدراسي');
       query.academicYearId = new mongoose.Types.ObjectId(academicYearId);
     }
     return query;
@@ -127,7 +122,7 @@ export class FinancialRecordService {
     let planId: mongoose.Types.ObjectId | null = null;
 
     if (installmentPlanId) {
-      this.validateObjectId(installmentPlanId, 'خطة التقسيط');
+      validateObjectId(installmentPlanId, 'خطة التقسيط');
       const plan = await this.planModel.findById(installmentPlanId).exec();
       if (!plan) throw new NotFoundException('خطة التقسيط غير موجودة');
       installments = this.buildInstallments(fee, plan);
@@ -329,11 +324,11 @@ export class FinancialRecordService {
   }
 
   async recalculateForStudent(studentId: string, academicYearId?: string): Promise<void> {
-    this.validateObjectId(studentId, 'الطالب');
+    validateObjectId(studentId, 'الطالب');
     const studentOid = new mongoose.Types.ObjectId(studentId);
     const query: any = { studentId: studentOid };
     if (academicYearId) {
-      this.validateObjectId(academicYearId, 'العام الدراسي');
+      validateObjectId(academicYearId, 'العام الدراسي');
       query.academicYearId = new mongoose.Types.ObjectId(academicYearId);
     }
     const record = await this.recordModel.findOne(query).sort({ createdAt: -1 }).setOptions({ skipTenantScope: true }).exec();
@@ -375,7 +370,7 @@ export class FinancialRecordService {
   }
 
   async recalculateForSchool(schoolId: string): Promise<void> {
-    this.validateObjectId(schoolId, 'المدرسة');
+    validateObjectId(schoolId, 'المدرسة');
     const records = await this.recordModel
       .find({ schoolId: new mongoose.Types.ObjectId(schoolId) })
       .setOptions({ skipTenantScope: true })
@@ -555,7 +550,7 @@ export class FinancialRecordService {
   }
 
   async recalculateForFeeConfig(feeConfigId: string): Promise<void> {
-    this.validateObjectId(feeConfigId, 'معايير الرسوم');
+    validateObjectId(feeConfigId, 'معايير الرسوم');
     const feeConfig = await this.feeConfigModel.findById(feeConfigId).setOptions({ skipTenantScope: true }).exec();
     if (!feeConfig) return;
 
@@ -943,7 +938,7 @@ export class FinancialRecordService {
   async switchTuitionInstallmentPlan(studentId: string, installmentPlanId?: string | null, academicYearId?: string) {
     let plan: InstallmentPlan | null = null;
     if (installmentPlanId) {
-      this.validateObjectId(installmentPlanId, 'خطة التقسيط');
+      validateObjectId(installmentPlanId, 'خطة التقسيط');
       plan = await this.planModel.findById(installmentPlanId).exec();
       if (!plan) {
         throw new NotFoundException('خطة التقسيط غير موجودة');

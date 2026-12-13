@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import * as mongoose from 'mongoose';
@@ -6,6 +6,7 @@ import { BusPlan } from './schemas/bus-plan.schema';
 import { StudentFinancialRecord } from './schemas/student-financial-record.schema';
 import { CreateBusPlanDto } from './dto/create-bus-plan.dto';
 import { UpdateBusPlanDto } from './dto/update-bus-plan.dto';
+import { validateObjectId } from '../common/utils/object-id.util';
 
 @Injectable()
 export class BusPlanService {
@@ -13,12 +14,6 @@ export class BusPlanService {
     @InjectModel(BusPlan.name) private busPlanModel: Model<BusPlan>,
     @InjectModel(StudentFinancialRecord.name) private recordModel: Model<StudentFinancialRecord>,
   ) {}
-
-  private validateObjectId(id: string, name = 'المعرف'): void {
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      throw new BadRequestException(`صيغة ${name} غير صحيحة`);
-    }
-  }
 
   async create(dto: CreateBusPlanDto) {
     const created = await this.busPlanModel.create({
@@ -43,7 +38,7 @@ export class BusPlanService {
   }
 
   async findOne(id: string) {
-    this.validateObjectId(id, 'خطة الباص');
+    validateObjectId(id, 'خطة الباص');
     const plan = await this.busPlanModel.findById(id).exec();
     if (!plan || !plan.isActive) throw new NotFoundException('خطة الباص غير موجودة');
 
@@ -56,7 +51,7 @@ export class BusPlanService {
   }
 
   async update(id: string, dto: UpdateBusPlanDto) {
-    this.validateObjectId(id, 'خطة الباص');
+    validateObjectId(id, 'خطة الباص');
     const data = await this.busPlanModel
       .findByIdAndUpdate(id, dto, { new: true })
       .exec();
@@ -66,7 +61,7 @@ export class BusPlanService {
   }
 
   async deactivate(id: string) {
-    this.validateObjectId(id, 'خطة الباص');
+    validateObjectId(id, 'خطة الباص');
     const data = await this.busPlanModel
       .findByIdAndUpdate(id, { isActive: false }, { new: true })
       .exec();

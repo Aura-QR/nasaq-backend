@@ -8,6 +8,7 @@ import { CreateFeeConfigDto } from './dto/create-fee-config.dto';
 import { UpdateFeeConfigDto } from './dto/update-fee-config.dto';
 
 import { FinancialRecordService } from './financial-record.service';
+import { validateObjectId } from '../common/utils/object-id.util';
 
 @Injectable()
 export class FeeConfigService {
@@ -16,12 +17,6 @@ export class FeeConfigService {
     @InjectModel(StudentFinancialRecord.name) private recordModel: Model<StudentFinancialRecord>,
     private readonly financialRecordService: FinancialRecordService,
   ) {}
-
-  private validateObjectId(id: string): void {
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      throw new BadRequestException('صيغة المعرف غير صحيحة');
-    }
-  }
 
   async create(dto: CreateFeeConfigDto, adminId: string) {
     const existing = await this.feeConfigModel.findOne({
@@ -41,14 +36,14 @@ export class FeeConfigService {
   }
 
   async findOne(id: string) {
-    this.validateObjectId(id);
+    validateObjectId(id);
     const data = await this.feeConfigModel.findById(id).populate('gradeLevelId', 'name order').populate('academicYearId', 'name').exec();
     if (!data) throw new NotFoundException('معايير الرسوم غير موجودة');
     return { message: 'تم استرجاع معايير الرسوم بنجاح', data };
   }
 
   async update(id: string, dto: UpdateFeeConfigDto) {
-    this.validateObjectId(id);
+    validateObjectId(id);
     if (dto.academicYearId || dto.gradeLevelId) {
       const current = await this.feeConfigModel.findById(id).exec();
       if (!current) throw new NotFoundException('معايير الرسوم غير موجودة');
@@ -73,7 +68,7 @@ export class FeeConfigService {
   }
 
   async delete(id: string) {
-    this.validateObjectId(id);
+    validateObjectId(id);
     const inUse = await this.recordModel.findOne({ feeConfigId: new mongoose.Types.ObjectId(id) }).exec();
     if (inUse) throw new BadRequestException('لا يمكن الحذف — معايير الرسوم مستخدمة في سجلات طلاب');
     const data = await this.feeConfigModel.findByIdAndDelete(id).exec();

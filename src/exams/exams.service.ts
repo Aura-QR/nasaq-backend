@@ -41,6 +41,7 @@ import {
   scorePaper,
   studentQuestion,
 } from './question-rules.util';
+import { validateObjectId } from '../common/utils/object-id.util';
 
 /** Who may mark essays besides the subject's teacher. */
 const REVIEW_ADMIN_ROLES = ['OWNER', 'SUPERVISOR', 'MANAGER', 'SUPER_ADMIN'];
@@ -106,12 +107,6 @@ export class ExamsService {
     const normalized = (questions ?? []).map((q, i) => normalizeQuestion(q, `السؤال ${i + 1}`));
     assertMarksConsistent(normalized);
     return normalized;
-  }
-
-  private validateObjectId(id: string, entityName: string): void {
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      throw new BadRequestException(`صيغة معرف ${entityName} غير صحيحة`);
-    }
   }
 
   /**
@@ -225,7 +220,7 @@ export class ExamsService {
     // Each question against its type; true/false gets its two fixed options.
     const questions = this.normalizeQuestions(createExamDto.questions);
 
-    this.validateObjectId(subjectOfferingId, 'subjectOffering');
+    validateObjectId(subjectOfferingId, 'معرف subjectOffering');
 
     // Exams are set by the teacher who gives them. This is enforced here rather
     // than through permissions because OWNER and SUPERVISOR log in with ['*'],
@@ -258,7 +253,7 @@ export class ExamsService {
     }
 
     if (generatedFromPreparation) {
-      this.validateObjectId(generatedFromPreparation, 'preparation');
+      validateObjectId(generatedFromPreparation, 'معرف preparation');
       const existing = await this.examModel.findOne({ generatedFromPreparation }).exec();
       if (existing) {
         if (String(existing.createdBy) !== String(user.userId) ||
@@ -271,7 +266,7 @@ export class ExamsService {
     }
 
     for (const classId of classIds) {
-      this.validateObjectId(classId, 'class');
+      validateObjectId(classId, 'معرف class');
       const classExists = await this.classModel.findById(classId);
       if (!classExists) {
         throw new NotFoundException(`الفصل ذو المعرف ${classId} غير موجود`);
@@ -707,7 +702,7 @@ export class ExamsService {
   }
 
   async findOne(id: string, user?: any) {
-    this.validateObjectId(id, 'exam');
+    validateObjectId(id, 'معرف exam');
 
     // The exam carries its answer key. A teacher reads her own, and the exams
     // of subjects she teaches (the shared final, a colleague's quiz she may
@@ -743,7 +738,7 @@ export class ExamsService {
   }
 
   async update(id: string, updateExamDto: UpdateExamDto, user?: any) {
-    this.validateObjectId(id, 'exam');
+    validateObjectId(id, 'معرف exam');
 
     const existingExam = await this.examModel.findById(id);
     if (!existingExam) {
@@ -780,7 +775,7 @@ export class ExamsService {
 
     if (updateExamDto.classIds) {
       for (const classId of updateExamDto.classIds) {
-        this.validateObjectId(classId, 'class');
+        validateObjectId(classId, 'معرف class');
         const classExists = await this.classModel.findById(classId);
         if (!classExists) {
           throw new NotFoundException(`الفصل ذو المعرف ${classId} غير موجود`);
@@ -789,7 +784,7 @@ export class ExamsService {
     }
 
     if (updateExamDto.subjectOfferingId) {
-      this.validateObjectId(updateExamDto.subjectOfferingId, 'subjectOffering');
+      validateObjectId(updateExamDto.subjectOfferingId, 'معرف subjectOffering');
       const gradesCriteria = await this.gradesCriteriaModel.findOne({
         subjectOfferingId: new mongoose.Types.ObjectId(updateExamDto.subjectOfferingId),
       }).exec();
@@ -813,7 +808,7 @@ export class ExamsService {
   }
 
   async remove(id: string, user?: any) {
-    this.validateObjectId(id, 'exam');
+    validateObjectId(id, 'معرف exam');
 
     const exam = await this.examModel.findById(id);
     if (!exam) {
@@ -932,8 +927,8 @@ export class ExamsService {
   }
 
   async updateQuestion(examId: string, questionId: string, updateQuestionDto: UpdateQuestionDto, user?: any) {
-    this.validateObjectId(examId, 'exam');
-    this.validateObjectId(questionId, 'question');
+    validateObjectId(examId, 'معرف exam');
+    validateObjectId(questionId, 'معرف question');
     await this.assertMayEditQuestions(examId, user);
 
     // The question after the change is checked whole, against its (possibly
@@ -984,8 +979,8 @@ export class ExamsService {
   }
 
   async deleteQuestion(examId: string, questionId: string, user?: any) {
-    this.validateObjectId(examId, 'exam');
-    this.validateObjectId(questionId, 'question');
+    validateObjectId(examId, 'معرف exam');
+    validateObjectId(questionId, 'معرف question');
     await this.assertMayEditQuestions(examId, user);
 
     const result = await this.examModel.updateOne(
@@ -1005,7 +1000,7 @@ export class ExamsService {
   }
 
   async addQuestion(examId: string, questionDto: QuestionDto, user?: any) {
-    this.validateObjectId(examId, 'exam');
+    validateObjectId(examId, 'معرف exam');
     await this.assertMayEditQuestions(examId, user);
 
     const current: any = await this.examModel.findById(examId).select('questions').lean().exec();
@@ -1122,7 +1117,7 @@ export class ExamsService {
    * was saved. Marked only if her time runs out before she submits.
    */
   async saveAnswers(examId: string, submitAnswersDto: SubmitAnswersDto, user: any) {
-    this.validateObjectId(examId, 'exam');
+    validateObjectId(examId, 'معرف exam');
     const exam = await this.examModel.findById(examId).exec();
     if (!exam) {
       throw new NotFoundException(`الامتحان ذو المعرف ${examId} غير موجود`);
@@ -1167,7 +1162,7 @@ export class ExamsService {
   }
 
   async startExam(examId: string, user: any) {
-    this.validateObjectId(examId, 'exam');
+    validateObjectId(examId, 'معرف exam');
 
     const exam = await this.examModel.findById(examId).exec();
     if (!exam) {
@@ -1237,7 +1232,7 @@ export class ExamsService {
   }
 
   async gradeExam(examId: string, submitAnswersDto: SubmitAnswersDto, user: any) {
-    this.validateObjectId(examId, 'exam');
+    validateObjectId(examId, 'معرف exam');
 
     const exam = await this.examModel
       .findById(examId)
@@ -1346,7 +1341,7 @@ export class ExamsService {
    * the score is still exact, since it was always stored.
    */
   async getMyResult(examId: string, user: any) {
-    this.validateObjectId(examId, 'exam');
+    validateObjectId(examId, 'معرف exam');
 
     const exam = await this.examModel
       .findById(examId)
@@ -1449,7 +1444,7 @@ export class ExamsService {
    * on the write.
    */
   async listResults(examId: string, user: any) {
-    this.validateObjectId(examId, 'exam');
+    validateObjectId(examId, 'معرف exam');
 
     const exam = await this.examModel
       .findById(examId)
@@ -1570,8 +1565,8 @@ export class ExamsService {
   }
 
   async editStudentGrade(examId: string, studentId: string, achievedGrade: number, teacher: any) {
-    this.validateObjectId(examId, 'exam');
-    this.validateObjectId(studentId, 'student');
+    validateObjectId(examId, 'معرف exam');
+    validateObjectId(studentId, 'معرف student');
 
     const exam = await this.examModel.findById(examId).exec();
     if (!exam) throw new NotFoundException(`الامتحان ذو المعرف ${examId} غير موجود`);
@@ -1632,7 +1627,7 @@ export class ExamsService {
 
   /** The original exam a makeup is made of — never a makeup itself. */
   private async loadOriginal(examId: string): Promise<any> {
-    this.validateObjectId(examId, 'exam');
+    validateObjectId(examId, 'معرف exam');
     const exam: any = await this.examModel.findById(examId).exec();
     if (!exam) throw new NotFoundException(`الامتحان ذو المعرف ${examId} غير موجود`);
     if (exam.makeupOf) {
@@ -2071,7 +2066,7 @@ export class ExamsService {
    * them. `pending` (default) lists only those waiting for a mark.
    */
   async getReview(examId: string, status: string | undefined, user: any) {
-    this.validateObjectId(examId, 'exam');
+    validateObjectId(examId, 'معرف exam');
     const which = status ?? 'pending';
     if (which !== 'pending' && which !== 'all') {
       throw new BadRequestException('status يجب أن يكون pending أو all');
@@ -2159,7 +2154,7 @@ export class ExamsService {
    * graded, and the student is told, once.
    */
   async reviewAnswers(examId: string, dto: ReviewExamDto, user: any) {
-    this.validateObjectId(examId, 'exam');
+    validateObjectId(examId, 'معرف exam');
     const exam: any = await this.examModel
       .findById(examId)
       .select('_id grade subjectOfferingId classIds questions')

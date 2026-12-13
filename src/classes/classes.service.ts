@@ -3,7 +3,6 @@ import { refuseIfWork, removeSkeleton } from '../common/school-structure.util';
 import {
   Injectable,
   NotFoundException,
-  BadRequestException,
   ConflictException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
@@ -17,6 +16,7 @@ import { Lecture } from '../lectures/schemas/lecture.schema';
 import { Term } from '../terms/schemas/term.schema';
 import { GenderEnum } from './enums/gender.enum';
 import { PaginationDto } from 'src/pagination/dto/pagination.dto';
+import { validateObjectId } from '../common/utils/object-id.util';
 
 @Injectable()
 export class ClassesService {
@@ -42,14 +42,14 @@ export class ClassesService {
    * Defaults to the current academic year (see terms/current-scope.util).
    */
   async findMyTeacherClasses(teacherId: string, termId?: string) {
-    this.validateObjectId(teacherId, 'teacher');
+    validateObjectId(teacherId, 'معرف teacher');
 
     const filter: any = { teacherId: new mongoose.Types.ObjectId(teacherId) };
 
     // A named term, else the whole current year — never every year, which put
     // last year's classes in her list.
     if (termId) {
-      this.validateObjectId(termId, 'term');
+      validateObjectId(termId, 'معرف term');
       filter.termId = new mongoose.Types.ObjectId(termId);
     } else {
       Object.assign(filter, yearTermFilter(await currentScope(this.lectureModel.db)));
@@ -75,12 +75,6 @@ export class ClassesService {
     };
   }
 
-  private validateObjectId(id: string, entityName: string): void {
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      throw new BadRequestException(`صيغة معرف ${entityName} غير صحيحة`);
-    }
-  }
-
   private normalizeGender(gender: string): GenderEnum {
     return (gender?.toLowerCase() as GenderEnum) || GenderEnum.BOTH;
   }
@@ -100,7 +94,7 @@ export class ClassesService {
     }
 
     if (createClassDto.teacherInChargeId) {
-      this.validateObjectId(createClassDto.teacherInChargeId, 'teacher');
+      validateObjectId(createClassDto.teacherInChargeId, 'معرف teacher');
     }
 
     const newClass = new this.classModel({
@@ -180,7 +174,7 @@ export class ClassesService {
   }
 
   async findOne(id: string) {
-    this.validateObjectId(id, 'class');
+    validateObjectId(id, 'معرف class');
 
     const classData = await this.classModel
       .findById(id)
@@ -197,7 +191,7 @@ export class ClassesService {
   }
 
   async update(id: string, updateClassDto: UpdateClassDto) {
-    this.validateObjectId(id, 'class');
+    validateObjectId(id, 'معرف class');
 
     const currentClass = await this.classModel.findById(id).exec();
     if (!currentClass) {
@@ -226,7 +220,7 @@ export class ClassesService {
   }
 
   async toggleActive(id: string) {
-    this.validateObjectId(id, 'class');
+    validateObjectId(id, 'معرف class');
 
     const classData = await this.classModel.findById(id).exec();
     if (!classData) {
@@ -240,7 +234,7 @@ export class ClassesService {
   }
 
   async remove(id: string) {
-    this.validateObjectId(id, 'class');
+    validateObjectId(id, 'معرف class');
 
     const klass = await this.classModel.findById(id).exec();
     if (!klass) {

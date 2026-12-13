@@ -29,6 +29,7 @@ import { School } from '../platform/schools/schemas/school.schema';
 import { TenantContextService } from '../tenancy/tenant-context.service';
 import { StudentClassResolverService } from '../enrollments/student-class-resolver.service';
 import { isActivitySubject } from '../subjects/activity.util';
+import { validateObjectId } from '../common/utils/object-id.util';
 
 @Injectable()
 export class GradesCriteriaService {
@@ -52,12 +53,6 @@ export class GradesCriteriaService {
     // The ministry template's annual register, for promotion.
     @Optional() private readonly gradeRegister?: GradeRegisterService,
   ) {}
-
-  private validateObjectId(id: string, entityName: string): void {
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      throw new BadRequestException(`صيغة معرف ${entityName} غير صحيحة`);
-    }
-  }
 
   private validateGradesSum(grades: { final: number; assignments: number; activities: number; projects: number; quizzes: number }): void {
     const sum = grades.final + grades.assignments + grades.activities + grades.projects + grades.quizzes;
@@ -86,7 +81,7 @@ export class GradesCriteriaService {
     termId?: string,
   ): Promise<string> {
     if (subjectOfferingId) {
-      this.validateObjectId(subjectOfferingId, 'subjectOffering');
+      validateObjectId(subjectOfferingId, 'معرف subjectOffering');
       const offering = await this.subjectOfferingModel.findById(subjectOfferingId);
       if (!offering) {
         throw new NotFoundException(`عرض المادة (SubjectOffering) ذات المعرف ${subjectOfferingId} غير موجود`);
@@ -108,11 +103,11 @@ export class GradesCriteriaService {
       throw new BadRequestException('يرجى تحديد subjectOfferingId أو subjectId');
     }
 
-    this.validateObjectId(effSubjectId, 'subject');
+    validateObjectId(effSubjectId, 'معرف subject');
     const offeringQuery: any = { subjectId: new mongoose.Types.ObjectId(effSubjectId) };
 
     if (effAcademicYearId) {
-      this.validateObjectId(effAcademicYearId, 'academicYear');
+      validateObjectId(effAcademicYearId, 'معرف academicYear');
       const terms = await this.termModel
         .find({ academicYearId: new mongoose.Types.ObjectId(effAcademicYearId) })
         .select('_id')
@@ -122,12 +117,12 @@ export class GradesCriteriaService {
     }
 
     if (gradeLevelId) {
-      this.validateObjectId(gradeLevelId, 'gradeLevel');
+      validateObjectId(gradeLevelId, 'معرف gradeLevel');
       offeringQuery.gradeLevelId = new mongoose.Types.ObjectId(gradeLevelId);
     }
 
     if (termId) {
-      this.validateObjectId(termId, 'term');
+      validateObjectId(termId, 'معرف term');
       offeringQuery.termId = new mongoose.Types.ObjectId(termId);
     }
 
@@ -147,10 +142,10 @@ export class GradesCriteriaService {
   async getMyGradesCriteria(studentId: string, subjectOfferingId?: string, subjectId?: string) {
     const query: any = {};
     if (subjectOfferingId) {
-      this.validateObjectId(subjectOfferingId, 'subjectOffering');
+      validateObjectId(subjectOfferingId, 'معرف subjectOffering');
       query.subjectOfferingId = new mongoose.Types.ObjectId(subjectOfferingId);
     } else if (subjectId) {
-      this.validateObjectId(subjectId, 'subject');
+      validateObjectId(subjectId, 'معرف subject');
       const offerings = await this.subjectOfferingModel.find({ subjectId }).select('_id');
       const offeringIds = offerings.map((o) => o._id);
       query.subjectOfferingId = { $in: offeringIds };
@@ -717,16 +712,16 @@ export class GradesCriteriaService {
     let filterByOffering = false;
 
     if (filters.subjectOfferingId) {
-      this.validateObjectId(String(filters.subjectOfferingId), 'subjectOffering');
+      validateObjectId(String(filters.subjectOfferingId), 'معرف subjectOffering');
       query.subjectOfferingId = new mongoose.Types.ObjectId(String(filters.subjectOfferingId));
     } else {
       if (filters.subjectId) {
-        this.validateObjectId(String(filters.subjectId), 'subject');
+        validateObjectId(String(filters.subjectId), 'معرف subject');
         offeringQuery.subjectId = new mongoose.Types.ObjectId(String(filters.subjectId));
         filterByOffering = true;
       }
       if (filters.academicYearId) {
-        this.validateObjectId(String(filters.academicYearId), 'academicYear');
+        validateObjectId(String(filters.academicYearId), 'معرف academicYear');
         const terms = await this.termModel
           .find({ academicYearId: new mongoose.Types.ObjectId(String(filters.academicYearId)) })
           .select('_id')
@@ -782,7 +777,7 @@ export class GradesCriteriaService {
   }
 
   async findOne(id: string) {
-    this.validateObjectId(id, 'gradesCriteria');
+    validateObjectId(id, 'معرف gradesCriteria');
     const data = await this.gradesCriteriaModel
       .findById(id)
       .populate(this.getPopulateOptions());
@@ -793,7 +788,7 @@ export class GradesCriteriaService {
   }
 
   async update(id: string, updateGradesCriteriaDto: UpdateGradesCriteriaDto) {
-    this.validateObjectId(id, 'gradesCriteria');
+    validateObjectId(id, 'معرف gradesCriteria');
 
     const existingGradesCriteria = await this.gradesCriteriaModel.findById(id);
     if (!existingGradesCriteria) {
@@ -884,7 +879,7 @@ export class GradesCriteriaService {
   }
 
   async remove(id: string) {
-    this.validateObjectId(id, 'gradesCriteria');
+    validateObjectId(id, 'معرف gradesCriteria');
 
     const result = await this.gradesCriteriaModel.findById(id);
     if (!result) {
