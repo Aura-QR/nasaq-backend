@@ -600,7 +600,7 @@ describe('PreparationService', () => {
     });
   });
 
-  const markLegacySubmitted = (id: string) => prepModel.collection.updateOne(
+  const markLegacySubmitted = (id: string | Types.ObjectId) => prepModel.collection.updateOne(
     { _id: new Types.ObjectId(id) }, { $set: { reviewStatus: 'pending' } },
   );
 
@@ -660,7 +660,7 @@ describe('PreparationService', () => {
      * The cron replaces `preparation.lecture` with a plain snapshot object,
      * which severs the ref. Everything below has to keep working across that.
      */
-    const flatten = async (id: string) =>
+    const flatten = async (id: string | Types.ObjectId) =>
       prepModel.collection.updateOne(
         { _id: new Types.ObjectId(id) },
         {
@@ -906,10 +906,15 @@ describe('PreparationService', () => {
   });
 
   describe('a review does not outlive what it reviewed', () => {
-    const approve = async (id: string) => {
+    const approve = async (id: string | Types.ObjectId) => {
       await markLegacySubmitted(id);
       return asTenant(() =>
-        service.review(id, { reviewStatus: 'approved', reviewNote: 'ممتاز' }, MANAGER, req),
+        service.review(
+          String(id),
+          { reviewStatus: 'approved', reviewNote: 'ممتاز' },
+          MANAGER,
+          req,
+        ),
       );
     };
 
@@ -918,7 +923,13 @@ describe('PreparationService', () => {
       await approve(prep.data._id);
 
       const updated: any = await asTenant(() =>
-        service.update(String(prep.data._id), { lessonTitle: 'درس تاني' } as any, req, [], TEACHER_A),
+        service.update(
+          String(prep.data._id),
+          { lessonTitle: 'درس تاني' } as any,
+          req,
+          [],
+          TEACHER_A,
+        ),
       );
 
       expect(updated.data.reviewStatus).toBe('draft');
@@ -936,9 +947,19 @@ describe('PreparationService', () => {
       fs.writeFileSync(tmpFile, 'x');
 
       const result: any = await asTenant(() =>
-        service.addFiles(String(prep.data._id), req, [
-          { filename: 'new.pdf', originalname: 'new.pdf', path: tmpFile, size: 1 } as any,
-        ], OWNER),
+        service.addFiles(
+          String(prep.data._id),
+          req,
+          [
+            {
+              filename: 'new.pdf',
+              originalname: 'new.pdf',
+              path: tmpFile,
+              size: 1,
+            } as any,
+          ],
+          OWNER,
+        ),
       );
 
       expect(result.data.reviewStatus).toBe('draft');
@@ -955,9 +976,169 @@ describe('PreparationService', () => {
       await approve(prep.data._id);
 
       // Not a content change — the review still stands.
-      const untouched: any = await asTenant(() => service.findOne(String(prep.data._id), req));
+      const untouched: any = await asTenant(() =>
+        service.findOne(String(prep.data._id), req),
+      );
       expect(untouched.reviewStatus).toBe('approved');
       expect(untouched.reviewNote).toBe('ممتاز');
+    });
+
+    it('removes a file and clears every review field while advancing the revision', async () => {
+      const prep = await createByManager();
+      const id = String(prep.data._id);
+      const folder = path.join('./uploads/preparation', id);
+      const filePath = path.join(folder, 'remove.pdf');
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(filePath, 'file');
+      try {
+        await prepModel.collection.updateOne(
+          { _id: new Types.ObjectId(id) },
+          {
+            $set: {
+              files: [
+                {
+                  filename: 'remove.pdf',
+                  originalName: 'remove.pdf',
+                  path: filePath,
+                  size: 4,
+                },
+              ],
+              contentRevision: 7,
+            },
+          },
+        );
+        await approve(id);
+
+        const result = await asTenant(() =>
+          service.removeFile(id, 'remove.pdf', TEACHER_A, req),
+        );
+        expect(result.message).toBe('تم إزالة الملف remove.pdf بنجاح');
+        expect(result.data).toMatchObject({
+          files: [],
+          reviewStatus: 'draft',
+          reviewedBy: null,
+          reviewedByName: '',
+          reviewedAt: null,
+          reviewNote: '',
+          contentRevision: 8,
+        });
+        expect(fs.existsSync(filePath)).toBe(false);
+        const stored = await prepModel.collection.findOne({
+          _id: new Types.ObjectId(id),
+        });
+        expect(stored.files).toEqual([]);
+        expect(stored.contentRevision).toBe(8);
+      } finally {
+        fs.rmSync(folder, { recursive: true, force: true });
+      }
+    });
+
+    it('keeps the exact missing-file error and leaves the review untouched', async () => {
+      const prep = await createByManager();
+      const id = String(prep.data._id);
+      await approve(id);
+      await expect(
+        asTenant(() => service.removeFile(id, 'missing.pdf', TEACHER_A, req)),
+      ).rejects.toMatchObject({
+        status: 404,
+        message: 'الملف missing.pdf غير موجود في التحضير',
+      });
+      const stored = await prepModel.collection.findOne({
+        _id: new Types.ObjectId(id),
+      });
+      expect(stored.reviewStatus).toBe('approved');
+      expect(stored.reviewNote).toBe('ممتاز');
+    });
+  });
+
+  describe('upload moves across filesystems', () => {
+    it('copies then removes the source when rename reports EXDEV', async () => {
+      const prep = await createByManager();
+      const id = String(prep.data._id);
+      const folder = path.join('./uploads/preparation', id);
+      const tempDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'prep-cross-device-'),
+      );
+      const tempFile = path.join(tempDir, 'lesson.pdf');
+      fs.writeFileSync(tempFile, 'lesson');
+      const rename = jest.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+        throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
+      });
+      try {
+        const result = await asTenant(() =>
+          service.addFiles(
+            id,
+            req,
+            [
+              {
+                filename: 'lesson.pdf',
+                originalname: 'lesson.pdf',
+                path: tempFile,
+                size: 6,
+              } as Express.Multer.File,
+            ],
+            TEACHER_A,
+          ),
+        );
+        expect(fs.existsSync(tempFile)).toBe(false);
+        expect(fs.readFileSync(path.join(folder, 'lesson.pdf'), 'utf8')).toBe(
+          'lesson',
+        );
+        expect(result.data.files[0]).toMatchObject({
+          filename: 'lesson.pdf',
+          url: `https://api.test/uploads/preparation/${id}/lesson.pdf`,
+        });
+      } finally {
+        rename.mockRestore();
+        fs.rmSync(folder, { recursive: true, force: true });
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('propagates other move errors without deleting the upload or changing the row', async () => {
+      const prep = await createByManager();
+      const id = String(prep.data._id);
+      const folder = path.join('./uploads/preparation', id);
+      const tempDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'prep-refused-move-'),
+      );
+      const tempFile = path.join(tempDir, 'lesson.pdf');
+      fs.writeFileSync(tempFile, 'lesson');
+      const failure = Object.assign(new Error('permission denied'), {
+        code: 'EACCES',
+      });
+      const rename = jest.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+        throw failure;
+      });
+      try {
+        await expect(
+          asTenant(() =>
+            service.addFiles(
+              id,
+              req,
+              [
+                {
+                  filename: 'lesson.pdf',
+                  originalname: 'lesson.pdf',
+                  path: tempFile,
+                  size: 6,
+                } as Express.Multer.File,
+              ],
+              TEACHER_A,
+            ),
+          ),
+        ).rejects.toBe(failure);
+        expect(fs.readFileSync(tempFile, 'utf8')).toBe('lesson');
+        const stored = await prepModel.collection.findOne({
+          _id: new Types.ObjectId(id),
+        });
+        expect(stored.files).toEqual([]);
+        expect(stored.contentRevision).toBe(0);
+      } finally {
+        rename.mockRestore();
+        fs.rmSync(folder, { recursive: true, force: true });
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
     });
   });
 
