@@ -605,14 +605,16 @@ describe('ProjectsService (characterization)', () => {
     it('only a student of the class, before the due date, with files, and not once marked', async () => {
       const project = await insertProject();
       const late = await insertProject({ dueDate: new Date(Date.now() - DAY) });
-      const cases: [Promise<unknown>, any, string][] = [
-        [asSchool(() => service.submitFiles(String(project._id), owner, [upload('a')], req)), ForbiddenException, 'تسليم المشاريع متاح للطلاب فقط'],
-        [asSchool(() => service.submitFiles(String(project._id), student(lama), [upload('a')], req)), ForbiddenException, 'هذا المشروع غير مخصص لفصلك'],
-        [asSchool(() => service.submitFiles(String(late._id), student(reem), [upload('a')], req)), BadRequestException, 'انتهى الوقت المحدد لتسليم هذا المشروع'],
-        [asSchool(() => service.submitFiles(String(project._id), student(reem), [], req)), BadRequestException, 'لم يتم توفير ملفات'],
+      // Each call starts only when it is awaited. Started together, a call
+      // that failed while an earlier one was still awaited had no handler yet.
+      const cases: [() => Promise<unknown>, any, string][] = [
+        [() => asSchool(() => service.submitFiles(String(project._id), owner, [upload('a')], req)), ForbiddenException, 'تسليم المشاريع متاح للطلاب فقط'],
+        [() => asSchool(() => service.submitFiles(String(project._id), student(lama), [upload('a')], req)), ForbiddenException, 'هذا المشروع غير مخصص لفصلك'],
+        [() => asSchool(() => service.submitFiles(String(late._id), student(reem), [upload('a')], req)), BadRequestException, 'انتهى الوقت المحدد لتسليم هذا المشروع'],
+        [() => asSchool(() => service.submitFiles(String(project._id), student(reem), [], req)), BadRequestException, 'لم يتم توفير ملفات'],
       ];
       for (const [call, type, message] of cases) {
-        const error = await rejection(call);
+        const error = await rejection(call());
         expect(error).toBeInstanceOf(type);
         expect(error.message).toBe(message);
       }
