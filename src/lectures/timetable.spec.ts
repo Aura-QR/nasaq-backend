@@ -217,6 +217,16 @@ describe('TimetableService', () => {
   });
 
   describe('buildRequirements', () => {
+    it('keeps the exact missing-term error', async () => {
+      const missingTerm = String(new Types.ObjectId());
+      await expect(
+        asTenant(() => service.buildRequirements(missingTerm)),
+      ).rejects.toMatchObject({
+        status: 404,
+        message: `Term ${missingTerm} not found`,
+      });
+    });
+
     it('expands a grade plan across every section of that grade', async () => {
       await assign(teachers.fatima, maths);
 
@@ -712,6 +722,108 @@ describe('TimetableService', () => {
       asTenant(() =>
         service.generate({ termId: String(termId), ...overrides }, schoolId),
       );
+
+    it('keeps the complete preview response and deterministic grid for an unstaffed class', async () => {
+      await setSchoolWeek(3, 2);
+      const result = await generate({ classIds: [String(classes.c)] });
+      expect(result).toEqual({
+        mode: 'preview',
+        termId: String(termId),
+        workingDays: ['sunday', 'monday'],
+        periodsPerDay: 3,
+        periodsByDay: { sunday: 3, monday: 3 },
+        maxPeriodsPerDay: 3,
+        slotsPerWeek: 6,
+        uniformWeek: true,
+        scheduleConfigured: true,
+        placed: 6,
+        unplaced: 0,
+        skippedClasses: 0,
+        classes: [
+          {
+            classId: String(classes.c),
+            className: '٥/١',
+            periods: 6,
+            days: ['sunday', 'monday'].map((dayOfWeek) => ({
+              dayOfWeek,
+              slots: [1, 2, 3].map((slot) => ({
+                slot,
+                subjectOfferingId: String(arabic._id),
+                subjectName: 'لغتي',
+                teacherId: null,
+                teacherName: null,
+              })),
+            })),
+          },
+        ],
+        classPlans: [
+          {
+            classId: String(classes.c),
+            name: '٥/١',
+            gradeLevelId: String(gradeFive),
+            demand: 6,
+            capacity: 6,
+            free: 0,
+            missing: 0,
+            excess: 0,
+            ok: true,
+          },
+        ],
+        problems: [],
+        written: false,
+      });
+      expect(await models[Lecture.name].collection.countDocuments({})).toBe(0);
+    });
+
+    it.each([
+      {
+        error: Object.assign(new Error('duplicate key'), { code: 11000 }),
+        reason: 'conflict',
+      },
+      {
+        error: new Error('characterized write failure'),
+        reason: 'characterized write failure',
+      },
+    ])(
+      'reports a failed insert as $reason and continues writing later lectures',
+      async ({ error, reason }) => {
+        await fillWeekForCommit();
+        await staffEverythingEvenly();
+        const create = jest
+          .spyOn(models[Lecture.name], 'create')
+          .mockRejectedValueOnce(error);
+        try {
+          const result = await generate({ mode: 'commit' });
+          expect(result).toMatchObject({
+            mode: 'commit',
+            placed: 30,
+            written: 29,
+            failed: 1,
+            deleted: 0,
+          });
+          expect(result.problems).toContainEqual({
+            type: 'no_slot_left',
+            message:
+              '1 lectures were rejected by the database as conflicts. This means something else was written for the same slot between the preview and the commit.',
+            blocking: false,
+            failures: [
+              {
+                className: expect.any(String),
+                subjectName: expect.any(String),
+                dayOfWeek: expect.any(String),
+                slot: expect.any(Number),
+                reason,
+              },
+            ],
+          });
+          expect(await models[Lecture.name].collection.countDocuments({})).toBe(
+            29,
+          );
+        } finally {
+          create.mockRestore();
+        }
+      },
+    );
 
     it('places every planned period', async () => {
       await staffEverything();
