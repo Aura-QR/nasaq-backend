@@ -351,7 +351,13 @@ export class StaffAttendanceService {
     const settings = await this.settings(user);
     const verified = this.verifyLocation(settings, dto, req);
     const returnedAt = new Date();
-    const date = this.date(staffCalendarDate(returnedAt, settings.timezone));
+    let returnDay: string;
+    try {
+      returnDay = staffCalendarDate(returnedAt, settings.timezone);
+    } catch {
+      returnDay = staffCalendarDate(returnedAt);
+    }
+    const date = this.date(returnDay);
 
     const leave = await this.leaves.findOne({ ...this.scope(user), staffId: staff._id, date, status: 'approved' });
     if (!leave) throw new BadRequestException('لا يوجد استئذان معتمد لك اليوم');

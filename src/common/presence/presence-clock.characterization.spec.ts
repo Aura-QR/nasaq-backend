@@ -185,16 +185,21 @@ describe('Check-in and check-out compatibility', () => {
       });
     });
 
-    it('keeps how a stored location that is not a finite number is treated', async () => {
-      const { result } = act(kind, 'checkIn', {
-        settings: settingsWith({ location: { lat: Number.NaN, lng: 46.6753 }, schoolNetworkIps: [schoolIp] }),
+    it.each(actions)('%s refuses a stored school location with NaN without saving (FIX-4a)', async action => {
+      const record = openRecord();
+      const leave = { _id: new Types.ObjectId(leaveId), status: 'approved', returnedAt: null, save: jest.fn(async () => undefined) };
+      const { result, fixture } = act(kind, action, {
+        settings: settingsWith({ location: { lat: Number.NaN, lng: 46.7 }, schoolNetworkIps: [schoolIp] }),
+        record: action === 'checkIn' ? null : record,
+        leave,
       });
-      if (kind === 'teacher') {
-        const response = await result;
-        expect(response.data.distanceMeters).toBeNaN();
-        expect(response.data.verification).toEqual({ gps: false, network: true });
-      } else {
-        await expect(result).rejects.toMatchObject({ status: 400, message: 'لم يتم تحديد موقع المدرسة بعد' });
+      await expect(result).rejects.toMatchObject({ status: 400, message: 'لم يتم تحديد موقع المدرسة بعد' });
+      expect(record.save).not.toHaveBeenCalled();
+      expect(leave.save).not.toHaveBeenCalled();
+      if ('attendance' in fixture) expect(fixture.attendance.create).not.toHaveBeenCalled();
+      if ('records' in fixture) {
+        expect(fixture.records.create).not.toHaveBeenCalled();
+        expect(fixture.records.findOneAndUpdate).not.toHaveBeenCalled();
       }
     });
 
@@ -377,11 +382,13 @@ describe('Check-in and check-out compatibility', () => {
       expect(result).toEqual({ status: true, message: 'تم تسجيل انصرافك', data: { updated: true } });
     });
 
-    it('keeps how a check-out a few seconds before the check-in is measured', async () => {
+    it('refuses a check-out 20 seconds before the check-in on both sides without storing -0 (FIX-4b)', async () => {
       const soon = new Date(now.getTime() + 20_000);
       const teacher = openRecord({ checkInAt: soon });
-      await teacherFixture({ record: teacher }).service.checkOut({ ...self, role: 'TEACHER' }, onSite, req);
-      expect(teacher.workMinutes).toBe(-0);
+      await expect(teacherFixture({ record: teacher }).service.checkOut({ ...self, role: 'TEACHER' }, onSite, req))
+        .rejects.toMatchObject({ status: 400, message: 'وقت الانصراف لا يمكن أن يسبق وقت الحضور' });
+      expect(teacher.save).not.toHaveBeenCalled();
+      expect(teacher.workMinutes).toBeUndefined();
 
       await expect(staffFixture({ record: openRecord({ checkInAt: soon }) }).service.checkOut(self, onSite, req))
         .rejects.toMatchObject({ status: 400, message: 'وقت الانصراف لا يمكن أن يسبق وقت الحضور' });
@@ -498,14 +505,31 @@ describe('Check-in and check-out compatibility', () => {
       expect(staff.notify.mock.calls[0][0]).toMatchObject({ body: 'خرج الساعة 07:45 وعاد الساعة 08:20' });
     });
 
-    it('keeps each side\'s clock when the school has no timezone', async () => {
+    it('defaults both sides to Asia/Riyadh when the school has no timezone (FIX-4c)', async () => {
+      jest.setSystemTime(new Date('2026-12-14T08:30:00.000Z'));
+      const leftSevenUtc = new Date('2026-12-14T07:00:00.000Z');
       const settings = settingsWith({ timezone: undefined });
-      const teacher = teacherFixture({ leave: leaveDoc(), record: openRecord({ checkOutAt: leftAt }), settings });
+      const teacher = teacherFixture({ leave: leaveDoc(), record: openRecord({ checkOutAt: leftSevenUtc }), settings });
       await teacher.service.returnFromLeave({ ...self, role: 'TEACHER' }, onSite, req);
-      expect(teacher.notify.mock.calls[0][0]).toMatchObject({ body: 'خرجت الساعة 04:50 وعادت الساعة 05:20' });
-      const staff = staffFixture({ leave: leaveDoc(), record: openRecord({ checkOutAt: leftAt }), settings });
+      expect(teacher.notify.mock.calls[0][0]).toMatchObject({ body: 'خرجت الساعة 10:00 وعادت الساعة 11:30' });
+      const staff = staffFixture({ leave: leaveDoc(), record: openRecord({ checkOutAt: leftSevenUtc }), settings });
       await staff.service.returnFromLeave(self, onSite, req);
-      expect(staff.notify.mock.calls[0][0]).toMatchObject({ body: 'خرج الساعة 07:50 وعاد الساعة 08:20' });
+      expect(staff.notify.mock.calls[0][0]).toMatchObject({ body: 'خرج الساعة 10:00 وعاد الساعة 11:30' });
+    });
+
+    it('falls back to Asia/Riyadh on both sides when the school timezone is invalid (FIX-4c)', async () => {
+      jest.setSystemTime(new Date('2026-12-14T08:30:00.000Z'));
+      const leftSevenUtc = new Date('2026-12-14T07:00:00.000Z');
+      const settings = settingsWith({ timezone: 'Not/AZone' });
+      const teacher = teacherFixture({ leave: leaveDoc(), record: openRecord({ checkOutAt: leftSevenUtc }), settings });
+      await expect(teacher.service.returnFromLeave({ ...self, role: 'TEACHER' }, onSite, req))
+        .resolves.toMatchObject({ status: true });
+      expect(teacher.notify.mock.calls[0][0]).toMatchObject({ body: 'خرجت الساعة 10:00 وعادت الساعة 11:30' });
+
+      const staff = staffFixture({ leave: leaveDoc(), record: openRecord({ checkOutAt: leftSevenUtc }), settings });
+      await expect(staff.service.returnFromLeave(self, onSite, req))
+        .resolves.toMatchObject({ status: true });
+      expect(staff.notify.mock.calls[0][0]).toMatchObject({ body: 'خرج الساعة 10:00 وعاد الساعة 11:30' });
     });
 
     it.each(['teacher', 'staff'] as const)('%s keeps the return when the notice fails', async kind => {

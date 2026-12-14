@@ -61,43 +61,22 @@ export interface PresenceClockSettings {
 interface ClockProfile {
   enabled(settings: PresenceClockSettings): boolean | undefined;
   disabledMessage: string;
-  /** Whether the stored school location can be measured from. */
-  locationSet(location: { lat: unknown; lng: unknown }): boolean;
-  /** Minutes worked; throws when the check-out comes first. */
-  workMinutes(checkInAt: Date, checkOutAt: Date): number;
-  /** "HH:mm" on the school's clock. */
-  clock(at: Date, timezone?: string | null): string;
   leaveReturned: NotificationType;
   leaveReturnedTitle(name: string): string;
   leaveReturnedBody(departed: string | null | undefined, back: string): string;
 }
 
+const DEFAULT_TIMEZONE = 'Asia/Riyadh';
 const REVERSED_TIMES = 'وقت الانصراف لا يمكن أن يسبق وقت الحضور';
 
 const hourMinute = (at: Date, timeZone: string): string =>
   new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone }).format(at);
 
-/** The teacher and staff differences that responses and records depend on today. */
+/** The teacher and staff differences that responses and notices depend on today. */
 const CLOCK_PROFILES: Record<PresencePersonType, ClockProfile> = {
   teacher: {
     enabled: (settings) => settings.teacherCheckInEnabled,
     disabledMessage: 'التسجيل الذاتي غير مفعّل',
-    // Any number passes, NaN included; the staff check is stricter.
-    locationSet: (location) => typeof location.lat === 'number' && typeof location.lng === 'number',
-    // Rounds first, so a check-out under half a minute early measures -0.
-    workMinutes: (checkInAt, checkOutAt) => {
-      const minutes = Math.round((checkOutAt.getTime() - checkInAt.getTime()) / 60000);
-      if (minutes < 0) throw new BadRequestException(REVERSED_TIMES);
-      return minutes;
-    },
-    // No timezone reads as UTC, and an unknown one falls back to UTC.
-    clock: (at, timezone) => {
-      try {
-        return hourMinute(at, timezone || 'UTC');
-      } catch {
-        return hourMinute(at, 'UTC');
-      }
-    },
     leaveReturned: 'leave_returned',
     leaveReturnedTitle: (name) => `عادت ${name} من الاستئذان`,
     leaveReturnedBody: (departed, back) => `خرجت الساعة ${departed} وعادت الساعة ${back}`,
@@ -105,13 +84,6 @@ const CLOCK_PROFILES: Record<PresencePersonType, ClockProfile> = {
   staff: {
     enabled: (settings) => settings.staffCheckInEnabled,
     disabledMessage: 'التسجيل الذاتي للإداريين والمشرفين غير مفعّل',
-    locationSet: (location) => Number.isFinite(location.lat) && Number.isFinite(location.lng),
-    workMinutes: (checkInAt, checkOutAt) => {
-      if (checkOutAt.getTime() < checkInAt.getTime()) throw new BadRequestException(REVERSED_TIMES);
-      return Math.round((checkOutAt.getTime() - checkInAt.getTime()) / 60000);
-    },
-    // No timezone reads as Riyadh.
-    clock: (at, timezone) => hourMinute(at, timezone || 'Asia/Riyadh'),
     leaveReturned: 'staff_leave_returned',
     leaveReturnedTitle: (name) => `عاد ${name} من الاستئذان`,
     leaveReturnedBody: (departed, back) => `خرج الساعة ${departed} وعاد الساعة ${back}`,
@@ -120,13 +92,17 @@ const CLOCK_PROFILES: Record<PresencePersonType, ClockProfile> = {
 
 // ─────────────────────────────────────────────── being on site
 
-/** Self check-in is switched on, and the school's location is set. */
+/** Self check-in is switched on, and the school's location is set to finite coordinates. */
 export function assertSelfCheckInOpen(personType: PresencePersonType, settings: PresenceClockSettings): void {
   const profile = CLOCK_PROFILES[personType];
   if (!profile.enabled(settings)) {
     throw new BadRequestException(profile.disabledMessage);
   }
-  if (!settings.location || !profile.locationSet(settings.location)) {
+  if (
+    !settings.location ||
+    !Number.isFinite(settings.location.lat) ||
+    !Number.isFinite(settings.location.lng)
+  ) {
     throw new BadRequestException('لم يتم تحديد موقع المدرسة بعد');
   }
 }
@@ -206,8 +182,11 @@ export function manualCheckIn() {
 
 // ─────────────────────────────────────────────── leaving
 
-export function workMinutesBetween(personType: PresencePersonType, checkInAt: Date, checkOutAt: Date): number {
-  return CLOCK_PROFILES[personType].workMinutes(checkInAt, checkOutAt);
+export function workMinutesBetween(_personType: PresencePersonType, checkInAt: Date, checkOutAt: Date): number {
+  if (checkOutAt.getTime() < checkInAt.getTime()) {
+    throw new BadRequestException(REVERSED_TIMES);
+  }
+  return Math.round((checkOutAt.getTime() - checkInAt.getTime()) / 60000);
 }
 
 /**
@@ -272,9 +251,13 @@ export function leaveReturnStamp(returnedAt: Date, at: PresenceCoordinates, site
   };
 }
 
-/** "HH:mm" on the school's clock, as each side has always read it. */
-export function presenceClock(personType: PresencePersonType, at: Date, timezone?: string | null): string {
-  return CLOCK_PROFILES[personType].clock(at, timezone);
+/** "HH:mm" on the school's clock, defaulting and falling back to Asia/Riyadh. */
+export function presenceClock(_personType: PresencePersonType, at: Date, timezone?: string | null): string {
+  try {
+    return hourMinute(at, timezone || DEFAULT_TIMEZONE);
+  } catch {
+    return hourMinute(at, DEFAULT_TIMEZONE);
+  }
 }
 
 /** The notice that someone is back in the building. */

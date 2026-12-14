@@ -839,7 +839,12 @@ export class TeacherAttendanceService {
   async returnFromLeave(user: any, dto: CheckOutTeacherAttendanceDto, req?: any) {
     const settings = await this.selfServiceSettings(user);
 
-    const today = schoolNow(settings?.timezone).date;
+    let today: Date;
+    try {
+      today = schoolNow(settings?.timezone).date;
+    } catch {
+      today = schoolNow().date;
+    }
     // «تسجيل العودة» is for a استئذان, never a planned full-day absence.
     const leave = await this.leaveRequestModel.findOne({
       teacherId: new Types.ObjectId(String(user.userId)),
