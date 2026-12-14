@@ -8,11 +8,17 @@ import { EnrollBusDto } from './dto/enroll-bus.dto';
 import { SwitchBusPlanDto } from './dto/switch-bus-plan.dto';
 import { RecordPaymentDto } from './dto/record-payment.dto';
 import { RefundPaymentDto } from './dto/refund-payment.dto';
-import { FeeStatus, PaymentStatus } from './enums/payment-status.enum';
+import { FeeStatus } from './enums/payment-status.enum';
 import { FinancialRecordService } from './financial-record.service';
 import { getPagination } from '../pagination/common/paginationUtils';
 
 import { discountAmountFor, percentOf } from './discount-calc';
+import {
+  applyInstallmentPayment,
+  applyInstallmentRefund,
+  findStudentRecordOrThrow,
+  hasAnySectionPayment,
+} from './section-payments';
 import { validateObjectId } from '../common/utils/object-id.util';
 
 @Injectable()
@@ -23,32 +29,8 @@ export class BusService {
     private readonly financialRecordService: FinancialRecordService,
   ) {}
 
-  private async getRecord(studentId: string, academicYearId?: string): Promise<StudentFinancialRecord> {
-    validateObjectId(studentId, 'الطالب');
-    const query: any = { studentId: new mongoose.Types.ObjectId(studentId) };
-    if (academicYearId) {
-      validateObjectId(academicYearId, 'العام الدراسي');
-      query.academicYearId = new mongoose.Types.ObjectId(academicYearId);
-    }
-    const record = await this.recordModel
-      .findOne(query)
-      .sort({ createdAt: -1 })
-      .exec();
-    if (!record) throw new NotFoundException('لا يوجد سجل مالي لهذا الطالب');
-    return record;
-  }
-
-  /** Anything ever paid on the bus — a payment entry counts even if voided or refunded. */
-  private hasAnyBusPayment(bus: StudentFinancialRecord['bus']): boolean {
-    return (
-      Number(bus.totalPaid || 0) > 0 ||
-      (bus.installments || []).some(
-        (inst) =>
-          inst.status === PaymentStatus.PAID ||
-          Number(inst.paidAmount || 0) > 0 ||
-          (inst.payments?.length || 0) > 0,
-      )
-    );
+  private getRecord(studentId: string, academicYearId?: string): Promise<StudentFinancialRecord> {
+    return findStudentRecordOrThrow(this.recordModel, studentId, academicYearId);
   }
 
   async enroll(studentId: string, dto: EnrollBusDto, academicYearId?: string) {
@@ -69,7 +51,7 @@ export class BusService {
     // Unenrolling only switches `enrolled` off; the installments and their
     // payments stay. Once anything was paid, the section is never replaced —
     // a fresh plan would wipe the receipts — so the student returns to it.
-    if (record.bus && this.hasAnyBusPayment(record.bus)) {
+    if (record.bus && hasAnySectionPayment(record.bus)) {
       if (String(record.bus.busPlanId) !== String(plan._id)) {
         throw new BadRequestException(
           'لا يمكن تسجيل الطالب في خطة باص أخرى بعد سداد دفعة من رسوم الباص — أعد تسجيله في الخطة نفسها',
@@ -118,7 +100,7 @@ export class BusService {
       throw new NotFoundException('خطة الباص غير موجودة أو غير مفعلة');
     }
 
-    if (this.hasAnyBusPayment(record.bus)) {
+    if (hasAnySectionPayment(record.bus)) {
       throw new BadRequestException('لا يمكن تغيير خطة الباص بعد سداد أي دفعة من رسوم الباص');
     }
 
@@ -276,30 +258,7 @@ export class BusService {
 
     if (!record.bus.enrolled) throw new BadRequestException('الطالب غير مسجل في خدمة الباص');
 
-    const inst = record.bus.installments.find(i => i.installmentNumber === dto.installmentNumber);
-    if (!inst) throw new NotFoundException(`القسط رقم ${dto.installmentNumber} غير موجود`);
-    if (inst.status === PaymentStatus.PAID) {
-      throw new BadRequestException(`القسط رقم ${dto.installmentNumber} تم سداده بالفعل`);
-    }
-    const remaining = inst.amount - inst.paidAmount;
-    if (dto.amount <= 0 || dto.amount > remaining) {
-      throw new BadRequestException(
-        `المبلغ يجب أن يكون بين 1 و ${remaining} جنيه (المتبقي من القسط)`,
-      );
-    }
-
-    (inst.payments as any[]).push({
-      recordedAt: new Date(),
-      amount: dto.amount,
-      paidAt: new Date(dto.paidAt),
-      recordedBy: new mongoose.Types.ObjectId(adminId),
-      notes: dto.notes,
-      type: 'payment',
-    });
-    inst.paidAmount += dto.amount;
-    inst.status = inst.paidAmount >= inst.amount ? PaymentStatus.PAID : PaymentStatus.PARTIAL;
-    record.bus.totalPaid = record.bus.installments.reduce((s, i) => s + i.paidAmount, 0);
-    record.bus.status = this.financialRecordService.computeFeeStatus(record.bus.installments);
+    applyInstallmentPayment(record.bus, dto, adminId);
 
     await record.save();
     return { message: 'تم تسجيل دفعة الباص بنجاح', data: record.bus };
@@ -309,38 +268,7 @@ export class BusService {
     const record = await this.getRecord(studentId, dto.academicYearId);
     if (!record.bus.enrolled) throw new BadRequestException('الطالب غير مسجل في خدمة الباص');
 
-    const inst = record.bus.installments.find(i => i.installmentNumber === dto.installmentNumber);
-    if (!inst) throw new NotFoundException(`القسط رقم ${dto.installmentNumber} غير موجود`);
-
-    if (inst.paidAmount <= 0) {
-      throw new BadRequestException(`لا توجد مدفوعات مسجلة على القسط رقم ${dto.installmentNumber} لاستردادها`);
-    }
-
-    if (dto.amount <= 0 || dto.amount > inst.paidAmount) {
-      throw new BadRequestException(
-        `المبلغ المسترد يجب أن يكون بين 1 و ${inst.paidAmount} جنيه (المبلغ المدفوع حالياً من القسط)`,
-      );
-    }
-
-    (inst.payments as any[]).push({
-      recordedAt: new Date(),
-      amount: dto.amount,
-      paidAt: dto.refundedAt ? new Date(dto.refundedAt) : new Date(),
-      recordedBy: new mongoose.Types.ObjectId(adminId),
-      notes: dto.reason,
-      type: 'refund',
-    });
-
-    inst.paidAmount -= dto.amount;
-    inst.status =
-      inst.paidAmount >= inst.amount
-        ? PaymentStatus.PAID
-        : inst.paidAmount > 0
-        ? PaymentStatus.PARTIAL
-        : PaymentStatus.PENDING;
-
-    record.bus.totalPaid = record.bus.installments.reduce((s, i) => s + i.paidAmount, 0);
-    record.bus.status = this.financialRecordService.computeFeeStatus(record.bus.installments);
+    applyInstallmentRefund(record.bus, dto, adminId);
 
     await record.save();
     return { message: 'تم تسجيل استرداد مبلغ الباص بنجاح', data: record.bus };

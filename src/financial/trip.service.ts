@@ -7,12 +7,17 @@ import { FinancialTrip } from './schemas/financial-trip.schema';
 import { AddTripDto } from './dto/add-trip.dto';
 import { RecordPaymentDto } from './dto/record-payment.dto';
 import { RefundPaymentDto } from './dto/refund-payment.dto';
-import { FeeStatus, PaymentStatus } from './enums/payment-status.enum';
+import { FeeStatus } from './enums/payment-status.enum';
 import { FinancialRecordService } from './financial-record.service';
 import { CreateFinancialTripDto } from './dto/create-financial-trip.dto';
 import { UpdateFinancialTripDto } from './dto/update-financial-trip.dto';
 import { EnrollTripStudentDto } from './dto/enroll-trip-student.dto';
 import { getPagination } from '../pagination/common/paginationUtils';
+import {
+  applyInstallmentPayment,
+  applyInstallmentRefund,
+  findStudentRecordOrThrow,
+} from './section-payments';
 import { validateObjectId } from '../common/utils/object-id.util';
 
 @Injectable()
@@ -23,19 +28,8 @@ export class TripService {
     private readonly financialRecordService: FinancialRecordService,
   ) {}
 
-  private async getRecord(studentId: string, academicYearId?: string): Promise<StudentFinancialRecord> {
-    validateObjectId(studentId, 'الطالب');
-    const query: any = { studentId: new mongoose.Types.ObjectId(studentId) };
-    if (academicYearId) {
-      validateObjectId(academicYearId, 'العام الدراسي');
-      query.academicYearId = new mongoose.Types.ObjectId(academicYearId);
-    }
-    const record = await this.recordModel
-      .findOne(query)
-      .sort({ createdAt: -1 })
-      .exec();
-    if (!record) throw new NotFoundException('لا يوجد سجل مالي لهذا الطالب');
-    return record;
+  private getRecord(studentId: string, academicYearId?: string): Promise<StudentFinancialRecord> {
+    return findStudentRecordOrThrow(this.recordModel, studentId, academicYearId);
   }
 
   private async resolveInstallments(fee: number, installmentPlanId?: string | null) {
@@ -311,33 +305,10 @@ export class TripService {
     validateObjectId(tripId, 'الرحلة');
     const record = await this.getRecord(studentId, dto.academicYearId);
 
-    const trip = record.trips.find(t => (t as any)._id.toString() === tripId);
+    const trip = record.trips.find((t) => String((t as { _id?: unknown })._id) === tripId);
     if (!trip) throw new NotFoundException('الرحلة غير موجودة');
 
-    const inst = trip.installments.find(i => i.installmentNumber === dto.installmentNumber);
-    if (!inst) throw new NotFoundException(`القسط رقم ${dto.installmentNumber} غير موجود`);
-    if (inst.status === PaymentStatus.PAID) {
-      throw new BadRequestException(`القسط رقم ${dto.installmentNumber} تم سداده بالفعل`);
-    }
-    const remaining = inst.amount - inst.paidAmount;
-    if (dto.amount <= 0 || dto.amount > remaining) {
-      throw new BadRequestException(
-        `المبلغ يجب أن يكون بين 1 و ${remaining} جنيه (المتبقي من القسط)`,
-      );
-    }
-
-    (inst.payments as any[]).push({
-      recordedAt: new Date(),
-      amount: dto.amount,
-      paidAt: new Date(dto.paidAt),
-      recordedBy: new mongoose.Types.ObjectId(adminId),
-      notes: dto.notes,
-      type: 'payment',
-    });
-    inst.paidAmount += dto.amount;
-    inst.status = inst.paidAmount >= inst.amount ? PaymentStatus.PAID : PaymentStatus.PARTIAL;
-    (trip as any).totalPaid = trip.installments.reduce((s, i) => s + i.paidAmount, 0);
-    (trip as any).status = this.financialRecordService.computeFeeStatus(trip.installments);
+    applyInstallmentPayment(trip, dto, adminId);
 
     await record.save();
     return { message: 'تم تسجيل دفعة الرحلة بنجاح', data: trip };
@@ -347,41 +318,10 @@ export class TripService {
     validateObjectId(tripId, 'الرحلة');
     const record = await this.getRecord(studentId, dto.academicYearId);
 
-    const trip = record.trips.find(t => (t as any)._id.toString() === tripId);
+    const trip = record.trips.find((t) => String((t as { _id?: unknown })._id) === tripId);
     if (!trip) throw new NotFoundException('الرحلة غير موجودة');
 
-    const inst = trip.installments.find(i => i.installmentNumber === dto.installmentNumber);
-    if (!inst) throw new NotFoundException(`القسط رقم ${dto.installmentNumber} غير موجود`);
-
-    if (inst.paidAmount <= 0) {
-      throw new BadRequestException(`لا توجد مدفوعات مسجلة على القسط رقم ${dto.installmentNumber} لاستردادها`);
-    }
-
-    if (dto.amount <= 0 || dto.amount > inst.paidAmount) {
-      throw new BadRequestException(
-        `المبلغ المسترد يجب أن يكون بين 1 و ${inst.paidAmount} جنيه (المبلغ المدفوع حالياً من القسط)`,
-      );
-    }
-
-    (inst.payments as any[]).push({
-      recordedAt: new Date(),
-      amount: dto.amount,
-      paidAt: dto.refundedAt ? new Date(dto.refundedAt) : new Date(),
-      recordedBy: new mongoose.Types.ObjectId(adminId),
-      notes: dto.reason,
-      type: 'refund',
-    });
-
-    inst.paidAmount -= dto.amount;
-    inst.status =
-      inst.paidAmount >= inst.amount
-        ? PaymentStatus.PAID
-        : inst.paidAmount > 0
-        ? PaymentStatus.PARTIAL
-        : PaymentStatus.PENDING;
-
-    (trip as any).totalPaid = trip.installments.reduce((s, i) => s + i.paidAmount, 0);
-    (trip as any).status = this.financialRecordService.computeFeeStatus(trip.installments);
+    applyInstallmentRefund(trip, dto, adminId);
 
     await record.save();
     return { message: 'تم تسجيل استرداد مبلغ الرحلة بنجاح', data: trip };

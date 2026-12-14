@@ -18,6 +18,14 @@ import { FeeStatus, PaymentStatus } from './enums/payment-status.enum';
 import { getPagination } from '../pagination/common/paginationUtils';
 
 import { entryFrom, recomputeTuitionDiscounts } from './discount-calc';
+import {
+  applyInstallmentPayment,
+  applyInstallmentRefund,
+  buildStudentRecordQuery,
+  computeSectionFeeStatus,
+  findStudentRecordOrThrow,
+  hasAnySectionPayment,
+} from './section-payments';
 import { validateObjectId } from '../common/utils/object-id.util';
 
 @Injectable()
@@ -70,14 +78,8 @@ export class FinancialRecordService {
     );
   }
 
-  private buildStudentQuery(studentId: string, academicYearId?: string): any {
-    validateObjectId(studentId, 'الطالب');
-    const query: any = { studentId: new mongoose.Types.ObjectId(studentId) };
-    if (academicYearId) {
-      validateObjectId(academicYearId, 'العام الدراسي');
-      query.academicYearId = new mongoose.Types.ObjectId(academicYearId);
-    }
-    return query;
+  private buildStudentQuery(studentId: string, academicYearId?: string) {
+    return buildStudentRecordQuery(studentId, academicYearId);
   }
 
   buildInstallments(fee: number, plan: InstallmentPlan) {
@@ -94,12 +96,8 @@ export class FinancialRecordService {
     }));
   }
 
-  computeFeeStatus(installments: any[]): FeeStatus {
-    const allPaid = installments.every(i => i.status === PaymentStatus.PAID);
-    const anyProgress = installments.some(
-      i => i.status === PaymentStatus.PAID || i.status === PaymentStatus.PARTIAL,
-    );
-    return allPaid ? FeeStatus.PAID : anyProgress ? FeeStatus.PARTIAL : FeeStatus.UNPAID;
+  computeFeeStatus(installments: readonly { status: PaymentStatus }[]): FeeStatus {
+    return computeSectionFeeStatus(installments);
   }
 
   private buildSingleInstallment(fee: number) {
@@ -854,82 +852,18 @@ export class FinancialRecordService {
   }
 
   async payTuition(studentId: string, dto: RecordPaymentDto, adminId: string) {
-    const query = this.buildStudentQuery(studentId, dto.academicYearId);
-    const record = await this.recordModel
-      .findOne(query)
-      .sort({ createdAt: -1 })
-      .exec();
-    if (!record) throw new NotFoundException('لا يوجد سجل مالي لهذا الطالب');
+    const record = await findStudentRecordOrThrow(this.recordModel, studentId, dto.academicYearId);
 
-    const inst = record.tuition.installments.find(i => i.installmentNumber === dto.installmentNumber);
-    if (!inst) throw new NotFoundException(`القسط رقم ${dto.installmentNumber} غير موجود`);
-    if (inst.status === PaymentStatus.PAID) {
-      throw new BadRequestException(`القسط رقم ${dto.installmentNumber} تم سداده بالفعل`);
-    }
-    const remaining = inst.amount - inst.paidAmount;
-    if (dto.amount <= 0 || dto.amount > remaining) {
-      throw new BadRequestException(
-        `المبلغ يجب أن يكون بين 1 و ${remaining} جنيه (المتبقي من القسط)`,
-      );
-    }
-
-    (inst.payments as any[]).push({
-      recordedAt: new Date(),
-      amount: dto.amount,
-      paidAt: new Date(dto.paidAt),
-      recordedBy: new mongoose.Types.ObjectId(adminId),
-      notes: dto.notes,
-      type: 'payment',
-    });
-    inst.paidAmount += dto.amount;
-    inst.status = inst.paidAmount >= inst.amount ? PaymentStatus.PAID : PaymentStatus.PARTIAL;
-    record.tuition.totalPaid = record.tuition.installments.reduce((s, i) => s + i.paidAmount, 0);
-    record.tuition.status = this.computeFeeStatus(record.tuition.installments);
+    applyInstallmentPayment(record.tuition, dto, adminId);
 
     await record.save();
     return { message: 'تم تسجيل دفعة القسط بنجاح', data: record.tuition };
   }
 
   async refundTuition(studentId: string, dto: RefundPaymentDto, adminId: string) {
-    const query = this.buildStudentQuery(studentId, dto.academicYearId);
-    const record = await this.recordModel
-      .findOne(query)
-      .sort({ createdAt: -1 })
-      .exec();
-    if (!record) throw new NotFoundException('لا يوجد سجل مالي لهذا الطالب');
+    const record = await findStudentRecordOrThrow(this.recordModel, studentId, dto.academicYearId);
 
-    const inst = record.tuition.installments.find(i => i.installmentNumber === dto.installmentNumber);
-    if (!inst) throw new NotFoundException(`القسط رقم ${dto.installmentNumber} غير موجود`);
-
-    if (inst.paidAmount <= 0) {
-      throw new BadRequestException(`لا توجد مدفوعات مسجلة على القسط رقم ${dto.installmentNumber} لاستردادها`);
-    }
-
-    if (dto.amount <= 0 || dto.amount > inst.paidAmount) {
-      throw new BadRequestException(
-        `المبلغ المسترد يجب أن يكون بين 1 و ${inst.paidAmount} جنيه (المبلغ المدفوع حالياً من القسط)`,
-      );
-    }
-
-    (inst.payments as any[]).push({
-      recordedAt: new Date(),
-      amount: dto.amount,
-      paidAt: dto.refundedAt ? new Date(dto.refundedAt) : new Date(),
-      recordedBy: new mongoose.Types.ObjectId(adminId),
-      notes: dto.reason,
-      type: 'refund',
-    });
-
-    inst.paidAmount -= dto.amount;
-    inst.status =
-      inst.paidAmount >= inst.amount
-        ? PaymentStatus.PAID
-        : inst.paidAmount > 0
-        ? PaymentStatus.PARTIAL
-        : PaymentStatus.PENDING;
-
-    record.tuition.totalPaid = record.tuition.installments.reduce((s, i) => s + i.paidAmount, 0);
-    record.tuition.status = this.computeFeeStatus(record.tuition.installments);
+    applyInstallmentRefund(record.tuition, dto, adminId);
 
     await record.save();
     return { message: 'تم تسجيل استرداد المبلغ بنجاح', data: record.tuition };
@@ -945,26 +879,9 @@ export class FinancialRecordService {
       }
     }
 
-    const query = this.buildStudentQuery(studentId, academicYearId);
-    const record = await this.recordModel
-      .findOne(query)
-      .sort({ createdAt: -1 })
-      .exec();
+    const record = await findStudentRecordOrThrow(this.recordModel, studentId, academicYearId);
 
-    if (!record) {
-      throw new NotFoundException('لا يوجد سجل مالي لهذا الطالب');
-    }
-
-    const hasAnyTuitionPayment =
-      Number(record.tuition.totalPaid || 0) > 0 ||
-      (record.tuition.installments || []).some(
-        (inst) =>
-          inst.status === PaymentStatus.PAID ||
-          Number(inst.paidAmount || 0) > 0 ||
-          (inst.payments?.length || 0) > 0,
-      );
-
-    if (hasAnyTuitionPayment) {
+    if (hasAnySectionPayment(record.tuition)) {
       throw new BadRequestException('لا يمكن تغيير خطة التقسيط بعد سداد أي قسط دراسي');
     }
 
