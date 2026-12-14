@@ -166,7 +166,10 @@ describe('Teacher and staff summary compatibility', () => {
     };
   };
 
-  it('excludes unfinished teacher days but keeps the staff range and response fields', async () => {
+  afterEach(() => jest.useRealTimers());
+
+  it('excludes unfinished and future days for both teacher and staff while keeping each response shape (FIX-2)', async () => {
+    jest.useFakeTimers({ now: new Date('2026-09-20T21:30:00.000Z') }); // Mon 2026-09-21 00:30 Riyadh
     const services = build({ present: ['2026-09-21'] });
     const teacher = await services.teacher(
       '2026-09-20',
@@ -180,14 +183,11 @@ describe('Teacher and staff summary compatibility', () => {
       daysAbsent: 1,
       absentDates: [{ date: '2026-09-20', excused: false }],
     });
-    expect(staff.workingDays).toBe(3);
+    expect(staff.workingDays).toBe(1);
     expect(staff.data[0]).toMatchObject({
-      workingDays: 3,
-      daysAbsent: 2,
-      absentDates: [
-        { date: '2026-09-20', excused: false },
-        { date: '2026-09-22', excused: false },
-      ],
+      workingDays: 1,
+      daysAbsent: 1,
+      absentDates: [{ date: '2026-09-20', excused: false }],
     });
     expect(staff).not.toHaveProperty('todayInProgress');
     expect(staff).not.toHaveProperty('overview');
@@ -195,22 +195,69 @@ describe('Teacher and staff summary compatibility', () => {
     expect(staff.data[0]).not.toHaveProperty('punctualityRate');
   });
 
+  it('FIX-2: staff summary on Mon 10:00 Riyadh excludes Mon-Thu; Mon 23:00 counts Mon; personal schedule matches', async () => {
+    // 2026-12-13 (Sun) .. 2026-12-17 (Thu). School ends at 13:00 Riyadh.
+    const services = build();
+    jest.useFakeTimers({ now: new Date('2026-12-14T07:00:00.000Z') }); // Mon 10:00 Riyadh
+    const morning = await services.staff('2026-12-13', '2026-12-17');
+    expect(morning.workingDays).toBe(1);
+    expect(morning.data[0]).toMatchObject({
+      workingDays: 1,
+      daysAbsent: 1,
+      absentDates: [{ date: '2026-12-13', excused: false }],
+    });
+
+    jest.useFakeTimers({ now: new Date('2026-12-14T20:00:00.000Z') }); // Mon 23:00 Riyadh
+    const evening = await services.staff('2026-12-13', '2026-12-17');
+    expect(evening.workingDays).toBe(2);
+    expect(evening.data[0]).toMatchObject({
+      workingDays: 2,
+      daysAbsent: 2,
+      absentDates: [
+        { date: '2026-12-13', excused: false },
+        { date: '2026-12-14', excused: false },
+      ],
+    });
+
+    // Personal schedule (Sun, Mon, Wed): Mon 10:00 counts only Sun; Mon 23:00 counts Sun + Mon (never Wed).
+    const ownServices = build({ ownDays: ['sunday', 'monday', 'wednesday'] });
+    jest.useFakeTimers({ now: new Date('2026-12-14T07:00:00.000Z') });
+    const ownMorning = await ownServices.staff('2026-12-13', '2026-12-17');
+    expect(ownMorning.data[0]).toMatchObject({
+      workingDays: 1,
+      daysAbsent: 1,
+      absentDates: [{ date: '2026-12-13', excused: false }],
+    });
+
+    jest.useFakeTimers({ now: new Date('2026-12-14T20:00:00.000Z') });
+    const ownEvening = await ownServices.staff('2026-12-13', '2026-12-17');
+    expect(ownEvening.data[0]).toMatchObject({
+      workingDays: 2,
+      daysAbsent: 2,
+      absentDates: [
+        { date: '2026-12-13', excused: false },
+        { date: '2026-12-14', excused: false },
+      ],
+    });
+  });
+
   it.each([
-    { now: '2026-09-20T09:59:00.000Z', teacherDays: 0, inProgress: true },
-    { now: '2026-09-20T10:00:00.000Z', teacherDays: 1, inProgress: false },
+    { now: '2026-09-20T09:59:00.000Z', expectedDays: 0, inProgress: true },
+    { now: '2026-09-20T10:00:00.000Z', expectedDays: 1, inProgress: false },
   ])(
-    'keeps the school end-time boundary at $now',
-    async ({ now, teacherDays, inProgress }) => {
+    'keeps the school end-time boundary at $now for both teacher and staff',
+    async ({ now, expectedDays, inProgress }) => {
+      jest.useFakeTimers({ now: new Date(now) });
       const services = build();
       const teacher = await services.teacher('2026-09-20', '2026-09-20', now);
       expect(teacher).toMatchObject({
-        workingDays: teacherDays,
+        workingDays: expectedDays,
         todayInProgress: inProgress,
       });
-      expect(teacher.data[0].daysAbsent).toBe(teacherDays);
-      expect(
-        (await services.staff('2026-09-20', '2026-09-20')).workingDays,
-      ).toBe(1);
+      expect(teacher.data[0].daysAbsent).toBe(expectedDays);
+      const staff = await services.staff('2026-09-20', '2026-09-20');
+      expect(staff.workingDays).toBe(expectedDays);
+      expect(staff.data[0].daysAbsent).toBe(expectedDays);
     },
   );
 
@@ -268,13 +315,16 @@ describe('Teacher and staff summary compatibility', () => {
     });
   });
 
-  it('does not add teacher clock validation to the staff summary', async () => {
+  it('returns the existing Arabic 400 on invalid school timezone for staff summary (FIX-2)', async () => {
     const services = build({ timezone: 'invalid/timezone' });
     await expect(
       services.teacher('2026-09-20', '2026-09-24'),
     ).rejects.toBeInstanceOf(RangeError);
-    expect((await services.staff('2026-09-20', '2026-09-24')).workingDays).toBe(
-      5,
-    );
+    await expect(
+      services.staff('2026-09-20', '2026-09-24'),
+    ).rejects.toMatchObject({
+      status: 400,
+      message: 'المنطقة الزمنية للمدرسة أو الوقت غير صالح',
+    });
   });
 });

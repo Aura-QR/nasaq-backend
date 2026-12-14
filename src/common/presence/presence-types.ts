@@ -25,6 +25,7 @@ export interface PresencePeriod {
   workingDays: number;
   notYetCounted: Set<string>;
   todayInProgress: boolean;
+  now?: Date;
 }
 
 export interface PresenceSummaryRow {
@@ -34,6 +35,7 @@ export interface PresenceSummaryRow {
 
 export interface PresenceAbsenceOptions {
   expectedDates?: Date[];
+  notYetCounted?: ReadonlySet<string>;
   workDays?: string[];
   excusedDates?: ReadonlySet<string>;
 }

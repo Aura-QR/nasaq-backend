@@ -15,10 +15,10 @@ import {
   PresenceSummaryRow,
 } from './presence-types';
 
-/** Preserve the two reports' current horizons; staff still includes future days. */
+/** Both reports count ended working days only; teachers still ignore empty present dates. */
 const REPORT_PROFILES = {
   teacher: { endedDaysOnly: true, ignoreEmptyDates: true },
-  staff: { endedDaysOnly: false, ignoreEmptyDates: false },
+  staff: { endedDaysOnly: true, ignoreEmptyDates: false },
 } as const;
 
 export function buildPresencePeriod(
@@ -28,19 +28,6 @@ export function buildPresencePeriod(
   to: Date,
   options: { now?: Date } = {},
 ): PresencePeriod {
-  if (!REPORT_PROFILES[personType].endedDaysOnly) {
-    const workingDates = workingDatesBetween(settings, from, to);
-    return {
-      personType,
-      from,
-      to,
-      workingDates,
-      workingDays: workingDates.length,
-      notYetCounted: new Set(),
-      todayInProgress: false,
-    };
-  }
-
   const now = options.now ?? new Date();
   const clock = schoolNow(settings?.timezone, now);
   const isCountable = countableDay(settings, now);
@@ -57,17 +44,34 @@ export function buildPresencePeriod(
     workingDays: workingDates.length,
     notYetCounted,
     todayInProgress: notYetCounted.has(clock.label),
+    now,
   };
 }
 
-/** Staff schedules are resolved by their existing adapter, including holidays. */
+/** Staff schedules are resolved by their existing adapter, including holidays and ended-day cutoff. */
 export function presenceDatesFor(
   period: PresencePeriod,
   ownSettings?: PresenceSettings,
 ): Date[] {
-  return ownSettings
-    ? workingDatesBetween(ownSettings, period.from, period.to)
-    : period.workingDates;
+  if (!ownSettings) return period.workingDates;
+  const isCountable = countableDay(ownSettings, period.now);
+  return workingDatesBetween(ownSettings, period.from, period.to).filter((d) =>
+    isCountable(dayLabel(d)),
+  );
+}
+
+/** Scheduled days in a personal schedule that have not ended yet as of `period.now`. */
+export function presenceNotYetCountedFor(
+  period: PresencePeriod,
+  ownSettings?: PresenceSettings,
+): ReadonlySet<string> {
+  if (!ownSettings) return period.notYetCounted;
+  const isCountable = countableDay(ownSettings, period.now);
+  return new Set(
+    workingDatesBetween(ownSettings, period.from, period.to)
+      .filter((d) => !isCountable(dayLabel(d)))
+      .map(dayLabel),
+  );
 }
 
 export function presenceDateLabel(
@@ -113,9 +117,8 @@ export function presenceAbsences(
 
   let attended = row.daysPresentOnWorkingDays ?? 0;
   if (REPORT_PROFILES[period.personType].endedDaysOnly) {
-    const notYetCounted = [...present].filter((key) =>
-      period.notYetCounted.has(key),
-    ).length;
+    const uncounted = options.notYetCounted ?? period.notYetCounted;
+    const notYetCounted = [...present].filter((key) => uncounted.has(key)).length;
     attended = Math.max(0, attended - notYetCounted);
   }
   const daysAbsent =

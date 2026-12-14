@@ -3,6 +3,7 @@ import {
   presenceAbsences,
   presenceDateLabel,
   presenceDatesFor,
+  presenceNotYetCountedFor,
 } from '../common/presence/presence-summary.util';
 import {
   BadRequestException,
@@ -1142,6 +1143,8 @@ export class StaffAttendanceService {
      * report had.
      */
     const settings = await this.settings(user);
+    // Validate timezone with the existing Arabic 400 before schoolNow runs.
+    staffCalendarDate(new Date(), settings.timezone || 'Asia/Riyadh');
     const period = buildPresencePeriod(
       'staff',
       settings,
@@ -1150,12 +1153,9 @@ export class StaffAttendanceService {
     );
     const { workingDays } = period;
     const hours = await this.ownSchedules(user);
-    const workingDatesOf = (staffId: unknown): Date[] => {
+    const ownSettingsOf = (staffId: unknown) => {
       const own = hours.get(String(staffId));
-      return presenceDatesFor(
-        period,
-        own ? settingsForStaff(settings, own) : undefined,
-      );
+      return own ? settingsForStaff(settings, own) : undefined;
     };
     const label = (date: Date) => presenceDateLabel('staff', date);
 
@@ -1223,9 +1223,11 @@ export class StaffAttendanceService {
       // more attended days on file than the schedule now has working days,
       // and "-2 days absent" is a number nobody can act on.
       const accepted = excusedDates.get(String(row.staffId)) ?? new Set<string>();
+      const personSettings = ownSettingsOf(row.staffId);
       const { workingDays: personWorkingDays, daysAbsent, absentDates } =
         presenceAbsences(period, row, {
-          expectedDates: workingDatesOf(row.staffId),
+          expectedDates: presenceDatesFor(period, personSettings),
+          notYetCounted: presenceNotYetCountedFor(period, personSettings),
           excusedDates: accepted,
         });
       row.workingDays = personWorkingDays;
