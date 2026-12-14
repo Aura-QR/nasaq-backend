@@ -19,10 +19,7 @@ import { Admin } from '../admin/schemas/admin.schema';
 import { Role } from '../auth/enums/role.enum';
 import { School } from '../platform/schools/schemas/school.schema';
 import {
-  calculateHaversineDistance,
   computeEarlyLeaveMinutes,
-  computeLateMinutes,
-  extractClientIp,
   resolveDaySchedule,
 } from '../attendance/attendance.utils';
 import { normalizeDate } from '../common/utils/calendar-day.util';
@@ -35,6 +32,24 @@ import {
   reviewNoteFor,
   stampLateReasonReview,
 } from '../common/presence/presence-review.util';
+import {
+  arrivalFigures,
+  assertOnSite,
+  assertSelfCheckInOpen,
+  checkSite,
+  earlyLeaveApproval,
+  lateReasonRequired,
+  lateReasonWindowStart,
+  leaveReturnedNotification,
+  leaveReturnStamp,
+  locationCheckIn,
+  locationCheckOut,
+  manualCheckIn,
+  manualCheckOut,
+  presenceClock,
+  reopenedCheckOut,
+  workMinutesBetween,
+} from '../common/presence/presence-clock.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PermissionsService } from '../permissions/permissions.service';
 import { adminsWhoCanRead } from '../notifications/admin-audience';
@@ -179,31 +194,10 @@ export class StaffAttendanceService {
   }
 
   private verifyLocation(settings: any, dto: StaffLocationDto, req: any) {
-    if (!settings.staffCheckInEnabled) {
-      throw new BadRequestException(
-        'التسجيل الذاتي للإداريين والمشرفين غير مفعّل',
-      );
-    }
-    if (
-      !settings.location ||
-      !Number.isFinite(settings.location.lat) ||
-      !Number.isFinite(settings.location.lng)
-    ) {
-      throw new BadRequestException('لم يتم تحديد موقع المدرسة بعد');
-    }
-    const distanceMeters = calculateHaversineDistance(dto, settings.location);
-    const verification = {
-      gps: distanceMeters <= (settings.checkInRadiusMeters || 150),
-      network:
-        Array.isArray(settings.schoolNetworkIps) &&
-        settings.schoolNetworkIps.includes(extractClientIp(req)),
-    };
-    if (!verification.gps && !verification.network) {
-      throw new ForbiddenException(
-        `الموقع الشبكي والإحداثيات خارج نطاق المدرسة (المسافة: ${distanceMeters} متر)`,
-      );
-    }
-    return { distanceMeters, verification };
+    assertSelfCheckInOpen('staff', settings);
+    const site = checkSite(settings, dto, req);
+    assertOnSite(site);
+    return site;
   }
 
   private duplicate(record: any, checkout = false): never {
@@ -232,13 +226,6 @@ export class StaffAttendanceService {
         .lean();
       this.duplicate(existing);
     }
-  }
-
-  private workMinutes(checkInAt: Date, checkOutAt: Date): number {
-    if (checkOutAt.getTime() < checkInAt.getTime()) {
-      throw new BadRequestException('وقت الانصراف لا يمكن أن يسبق وقت الحضور');
-    }
-    return Math.round((checkOutAt.getTime() - checkInAt.getTime()) / 60000);
   }
 
   private manualTime(value: string, date: Date, settings: any): Date {
@@ -277,17 +264,8 @@ export class StaffAttendanceService {
       name: displayNameOf(staff),
       role: staff.role,
       checkInAt,
-      method: 'location',
-      coordinates: { lat: dto.lat, lng: dto.lng },
-      ...verified,
-      mockLocationSuspected: dto.mockLocationSuspected ?? false,
-      lateMinutes: computeLateMinutes(
-        checkInAt,
-        schedule.startTime,
-        settings.timezone,
-      ),
-      expectedWorkMinutes: schedule.expectedWorkMinutes,
-      isWorkingDay: schedule.isWorkingDay,
+      ...locationCheckIn(dto, verified),
+      ...arrivalFigures(checkInAt, schedule, settings.timezone),
     });
     return {
       status: true,
@@ -303,7 +281,7 @@ export class StaffAttendanceService {
          * walked into the building and put it away — and a question asked
          * then is a question answered tomorrow, if at all.
          */
-        lateReasonRequired: ((record as any)?.lateMinutes ?? 0) > 0,
+        lateReasonRequired: lateReasonRequired((record as any)?.lateMinutes),
       },
     };
   }
@@ -337,20 +315,14 @@ export class StaffAttendanceService {
         { ...key, _id: record._id, checkOutAt: null },
         {
           $set: {
-            checkOutAt,
-            checkOutMethod: 'location',
-            checkOutCoordinates: { lat: dto.lat, lng: dto.lng },
-            checkOutDistanceMeters: verified.distanceMeters,
-            checkOutVerification: verified.verification,
-            checkOutMockLocationSuspected: dto.mockLocationSuspected ?? false,
-            workMinutes: this.workMinutes(record.checkInAt, checkOutAt),
+            ...locationCheckOut(checkOutAt, dto, verified),
+            workMinutes: workMinutesBetween('staff', record.checkInAt, checkOutAt),
             earlyLeaveMinutes: computeEarlyLeaveMinutes(
               checkOutAt,
               schedule.endTime,
               settings.timezone,
             ),
-            earlyLeaveApproved: approvedLeave != null,
-            approvedLeaveAt: (approvedLeave as any)?.leaveAt ?? null,
+            ...earlyLeaveApproval(approvedLeave),
           },
         },
         { new: true, runValidators: true },
@@ -378,64 +350,39 @@ export class StaffAttendanceService {
 
     const leave = await this.leaves.findOne({ ...this.scope(user), staffId: staff._id, date, status: 'approved' });
     if (!leave) throw new BadRequestException('لا يوجد استئذان معتمد لك اليوم');
-    if ((leave as any).returnedAt) throw new ConflictException('تم تسجيل عودتك من الاستئذان بالفعل');
+    if (leave.returnedAt) throw new ConflictException('تم تسجيل عودتك من الاستئذان بالفعل');
 
     const key = { ...this.scope(user), staffId: staff._id, date };
     const record = await this.records.findOne(key).lean();
     if (record?.checkOutAt) {
-      (leave as any).departedAt = record.checkOutAt;
-      await this.records.updateOne(
-        { ...key, _id: record._id },
-        {
-          $set: {
-            checkOutAt: null,
-            checkOutMethod: null,
-            checkOutCoordinates: null,
-            checkOutDistanceMeters: null,
-            checkOutVerification: null,
-            checkOutMockLocationSuspected: false,
-            workMinutes: null,
-            earlyLeaveMinutes: null,
-            earlyLeaveApproved: false,
-            approvedLeaveAt: null,
-          },
-        },
-      );
+      leave.departedAt = record.checkOutAt;
+      await this.records.updateOne({ ...key, _id: record._id }, { $set: reopenedCheckOut() });
     }
 
-    (leave as any).returnedAt = returnedAt;
-    (leave as any).returnDistanceMeters = verified.distanceMeters;
-    (leave as any).returnVerification = verified.verification;
-    (leave as any).returnMockLocationSuspected = dto.mockLocationSuspected ?? false;
+    Object.assign(leave, leaveReturnStamp(returnedAt, dto, verified));
     await leave.save();
 
-    const clock = (at: Date) =>
-      new Intl.DateTimeFormat('en-GB', {
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-        timeZone: settings.timezone || 'Asia/Riyadh',
-      }).format(at);
     const name = displayNameOf(staff);
-    const departed = (leave as any).departedAt ? clock((leave as any).departedAt) : (leave as any).leaveAt;
+    const departed = leave.departedAt
+      ? presenceClock('staff', leave.departedAt, settings.timezone)
+      : leave.leaveAt;
+    const back = presenceClock('staff', returnedAt, settings.timezone);
     try {
       const admins = await this.adminIds(user.schoolId, user.userId);
       await Promise.all(
         admins.map((recipientId) =>
-          this.notifications.notify({
-            recipientId,
-            type: 'staff_leave_returned',
-            title: `عاد ${name} من الاستئذان`,
-            body: `خرج الساعة ${departed} وعاد الساعة ${clock(returnedAt)}`,
-            data: {
+          this.notifications.notify(
+            leaveReturnedNotification('staff', recipientId, {
               leaveRequestId: String(leave._id),
-              staffId: String(staff._id),
-              staffName: name,
+              personId: String(staff._id),
+              name,
               date: date.toISOString().slice(0, 10),
-              departedAt: (leave as any).departedAt ?? null,
+              departedAt: leave.departedAt ?? null,
               returnedAt,
-            },
-          }),
+              departed,
+              back,
+            }),
+          ),
         ),
       );
     } catch {
@@ -447,7 +394,7 @@ export class StaffAttendanceService {
       message: 'تم تسجيل عودتك من الاستئذان',
       data: {
         leaveRequestId: String(leave._id),
-        departedAt: (leave as any).departedAt ?? null,
+        departedAt: leave.departedAt ?? null,
         returnedAt,
         distanceMeters: verified.distanceMeters,
         verification: verified.verification,
@@ -481,11 +428,7 @@ export class StaffAttendanceService {
       checkOutVerification: checkOutAt ? { gps: false, network: false } : null,
       recordedBy: this.objectId(user.userId),
       notes: dto.notes ?? '',
-      lateMinutes: computeLateMinutes(
-        checkInAt,
-        schedule.startTime,
-        settings.timezone,
-      ),
+      ...arrivalFigures(checkInAt, schedule, settings.timezone),
       earlyLeaveMinutes: checkOutAt
         ? computeEarlyLeaveMinutes(
             checkOutAt,
@@ -493,9 +436,7 @@ export class StaffAttendanceService {
             settings.timezone,
           )
         : null,
-      workMinutes: checkOutAt ? this.workMinutes(checkInAt, checkOutAt) : null,
-      expectedWorkMinutes: schedule.expectedWorkMinutes,
-      isWorkingDay: schedule.isWorkingDay,
+      workMinutes: checkOutAt ? workMinutesBetween('staff', checkInAt, checkOutAt) : null,
     });
     return { status: true, message: 'تم تسجيل الحضور يدويًا', data: record };
   }
@@ -656,7 +597,7 @@ export class StaffAttendanceService {
     const today = this.date(staffCalendarDate(new Date(), settings.timezone));
     // The last week, newest first, as for teachers: a lateness opened the next
     // day must still be answerable.
-    const since = new Date(today.getTime() - 7 * 24 * 60 * 60 * 1000);
+    const since = lateReasonWindowStart(today);
 
     const record = await this.records
       .findOne({
@@ -1388,26 +1329,11 @@ export class StaffAttendanceService {
       const checkOutChanged = checkOutAt?.getTime() !== record.checkOutAt?.getTime();
       if (checkInChanged) {
         record.checkInAt = checkInAt;
-        record.method = 'manual';
-        record.coordinates = null;
-        record.distanceMeters = null;
-        record.verification = { gps: false, network: false };
-        record.mockLocationSuspected = false;
-        record.lateMinutes = computeLateMinutes(
-          record.checkInAt,
-          schedule.startTime,
-          settings.timezone,
-        );
-        record.expectedWorkMinutes = schedule.expectedWorkMinutes;
-        record.isWorkingDay = schedule.isWorkingDay;
+        Object.assign(record, manualCheckIn(), arrivalFigures(record.checkInAt, schedule, settings.timezone));
       }
       if (checkOutChanged) {
         record.checkOutAt = checkOutAt;
-        record.checkOutMethod = 'manual';
-        record.checkOutCoordinates = null;
-        record.checkOutDistanceMeters = null;
-        record.checkOutVerification = { gps: false, network: false };
-        record.checkOutMockLocationSuspected = false;
+        Object.assign(record, manualCheckOut());
         record.earlyLeaveMinutes = computeEarlyLeaveMinutes(
           record.checkOutAt,
           schedule.endTime,
@@ -1415,10 +1341,7 @@ export class StaffAttendanceService {
         );
       }
       if ((checkInChanged || checkOutChanged) && record.checkOutAt)
-        record.workMinutes = this.workMinutes(
-          record.checkInAt,
-          record.checkOutAt,
-        );
+        record.workMinutes = workMinutesBetween('staff', record.checkInAt, record.checkOutAt);
     }
     if (dto.notes !== undefined) record.notes = dto.notes ?? '';
     record.recordedBy = this.objectId(user.userId);

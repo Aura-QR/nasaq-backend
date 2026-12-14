@@ -6,7 +6,6 @@ import {
 import {
   BadRequestException,
   ConflictException,
-  ForbiddenException,
   HttpException,
   HttpStatus,
   Injectable,
@@ -56,12 +55,9 @@ import { UpdateTeacherAttendanceDto } from './dto/update-teacher-attendance.dto'
 import { TeacherAttendance } from './schemas/teacher-attendance.schema';
 
 import {
-  calculateHaversineDistance,
   parseCheckInTime,
-  computeLateMinutes,
   computeEarlyLeaveMinutes,
   resolveDaySchedule,
-  extractClientIp,
 } from '../attendance/attendance.utils';
 import { normalizeDate } from '../common/utils/calendar-day.util';
 import {
@@ -73,12 +69,32 @@ import {
   reviewNoteFor,
   stampLateReasonReview,
 } from '../common/presence/presence-review.util';
+import {
+  arrivalFigures,
+  assertOnSite,
+  assertSelfCheckInOpen,
+  checkSite,
+  earlyLeaveApproval,
+  isOffSite,
+  LATE_REASON_LOOKBACK_DAYS,
+  lateReasonRequired,
+  lateReasonWindowStart,
+  leaveReturnedNotification,
+  leaveReturnStamp,
+  locationCheckIn,
+  locationCheckOut,
+  manualCheckIn,
+  manualCheckOut,
+  presenceClock,
+  reopenedCheckOut,
+  workMinutesBetween,
+} from '../common/presence/presence-clock.util';
 
 // Preserve existing imports from this service for callers and tests.
 export * from '../attendance/attendance.utils';
 
 /** How far back a teacher is still asked for the reason of an unexplained lateness. */
-export const LATE_REASON_LOOKBACK_DAYS = 7;
+export { LATE_REASON_LOOKBACK_DAYS };
 
 /** settings.teacherAbsenceAlertDays as a usable limit; null when off or not a positive whole number. */
 export function teacherAbsenceLimitOf(settings: any): number | null {
@@ -121,22 +137,8 @@ export class TeacherAttendanceService {
 
   /** "HH:mm" in the school's timezone — what a person would have read on the clock. */
   private clockTime(at: Date, timezone?: string): string {
-    try {
-      return new Intl.DateTimeFormat('en-GB', {
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-        timeZone: timezone || 'UTC',
-      }).format(at);
-    } catch {
-      // An unknown timezone string must not cost the notice.
-      return new Intl.DateTimeFormat('en-GB', {
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-        timeZone: 'UTC',
-      }).format(at);
-    }
+    // An unknown timezone string must not cost the notice: it reads as UTC.
+    return presenceClock('teacher', at, timezone);
   }
 
   /**
@@ -239,7 +241,7 @@ export class TeacherAttendanceService {
     // The last week, newest first, not today alone: a teacher late on Monday
     // who opens the notice on Tuesday found nothing to answer, because on
     // Tuesday she was on time.
-    const since = new Date(today.getTime() - LATE_REASON_LOOKBACK_DAYS * 24 * 60 * 60 * 1000);
+    const since = lateReasonWindowStart(today);
 
     const record = await this.teacherAttendanceModel
       .findOne({
@@ -342,26 +344,7 @@ export class TeacherAttendanceService {
   }
 
   async checkIn(user: any, dto: CheckInTeacherAttendanceDto, req?: any) {
-    const school = await this.schoolModel
-      .findById(user.schoolId, { settings: 1 })
-      .setOptions({ skipTenantScope: true })
-      .lean();
-
-    if (!school || !school.settings) {
-      throw new BadRequestException('لم يتم العثور على إعدادات المدرسة');
-    }
-
-    if (!school.settings.teacherCheckInEnabled) {
-      throw new BadRequestException('التسجيل الذاتي غير مفعّل');
-    }
-
-    if (
-      !school.settings.location ||
-      typeof school.settings.location.lat !== 'number' ||
-      typeof school.settings.location.lng !== 'number'
-    ) {
-      throw new BadRequestException('لم يتم تحديد موقع المدرسة بعد');
-    }
+    const settings = await this.selfServiceSettings(user);
 
     const today = normalizeDate(new Date());
 
@@ -390,27 +373,12 @@ export class TeacherAttendanceService {
       );
     }
 
-    const distanceMeters = calculateHaversineDistance(
-      { lat: dto.lat, lng: dto.lng },
-      school.settings.location,
-    );
-    const radius = school.settings.checkInRadiusMeters || 150;
-    const gpsPassed = distanceMeters <= radius;
-
-    const clientIp = extractClientIp(req);
-    const networkPassed =
-      Array.isArray(school.settings.schoolNetworkIps) &&
-      school.settings.schoolNetworkIps.includes(clientIp);
-
+    const site = checkSite(settings, dto, req);
     // On a remote-learning day the teacher teaches from home and checks in from there.
-    const remoteDay = !gpsPassed && !networkPassed && this.remoteLearning
+    const remoteDay = isOffSite(site) && this.remoteLearning
       ? await this.remoteLearning.isRemoteDayForTeacher(user.userId, today).catch(() => false)
       : false;
-    if (!gpsPassed && !networkPassed && !remoteDay) {
-      throw new ForbiddenException(
-        `الموقع الشبكي والإحداثيات خارج نطاق المدرسة (المسافة: ${distanceMeters} متر)`,
-      );
-    }
+    assertOnSite(site, remoteDay);
 
     const teacher = await this.teacherModel
       .findById(user.userId)
@@ -421,24 +389,14 @@ export class TeacherAttendanceService {
     }
 
     const checkInAt = new Date();
-    const daySchedule = resolveDaySchedule(school.settings, today);
+    const daySchedule = resolveDaySchedule(settings, today);
 
     const attendance = await this.teacherAttendanceModel.create({
       teacherId: new Types.ObjectId(user.userId),
       date: today,
       checkInAt,
-      lateMinutes: computeLateMinutes(
-        checkInAt,
-        daySchedule.startTime,
-        school.settings.timezone,
-      ),
-      expectedWorkMinutes: daySchedule.expectedWorkMinutes,
-      isWorkingDay: daySchedule.isWorkingDay,
-      method: remoteDay ? 'remote' : 'location',
-      coordinates: { lat: dto.lat, lng: dto.lng },
-      distanceMeters,
-      verification: { gps: gpsPassed, network: networkPassed },
-      mockLocationSuspected: dto.mockLocationSuspected ?? false,
+      ...arrivalFigures(checkInAt, daySchedule, settings.timezone),
+      ...locationCheckIn(dto, site, remoteDay ? 'remote' : 'location'),
       recordedBy: null,
       notes: '',
       name: teacher.name,
@@ -451,7 +409,7 @@ export class TeacherAttendanceService {
       // Nobody to exclude: the teacher's own copy is the request for a reason,
       // which is a different notice from the one the admins receive.
       null,
-      school.settings.timezone,
+      settings.timezone,
     );
 
     return {
@@ -463,7 +421,7 @@ export class TeacherAttendanceService {
         // What the client opens the "why were you late" dialog on. Sending it
         // with the check-in means the teacher is asked while they are still
         // holding the phone, not at the next poll.
-        lateReasonRequired: (attendance.lateMinutes ?? 0) > 0,
+        lateReasonRequired: lateReasonRequired(attendance.lateMinutes),
         isWorkingDay: attendance.isWorkingDay,
         expectedWorkMinutes: attendance.expectedWorkMinutes,
         distanceMeters: attendance.distanceMeters,
@@ -504,18 +462,8 @@ export class TeacherAttendanceService {
       teacherId: new Types.ObjectId(dto.teacherId),
       date: normDate,
       checkInAt: checkInAtDate,
-      lateMinutes: computeLateMinutes(
-        checkInAtDate,
-        daySchedule.startTime,
-        settings?.timezone,
-      ),
-      expectedWorkMinutes: daySchedule.expectedWorkMinutes,
-      isWorkingDay: daySchedule.isWorkingDay,
-      method: 'manual',
-      coordinates: null,
-      distanceMeters: null,
-      verification: { gps: false, network: false },
-      mockLocationSuspected: false,
+      ...arrivalFigures(checkInAtDate, daySchedule, settings?.timezone),
+      ...manualCheckIn(),
       recordedBy: new Types.ObjectId(user.userId),
       notes: dto.notes || '',
       name: teacher.name,
@@ -820,17 +768,16 @@ export class TeacherAttendanceService {
   }
 
   /**
-   * Minutes between check-in and check-out.
-   *
-   * Both are real instants, so this needs no timezone handling — unlike
-   * lateness, which compares an instant against a wall-clock string.
+   * Settings for a self check-in, check-out or return: present, with self
+   * check-in switched on and the school's location set.
    */
-  private computeWorkMinutes(checkInAt: Date, checkOutAt: Date): number {
-    const minutes = Math.round((checkOutAt.getTime() - checkInAt.getTime()) / 60000);
-    if (minutes < 0) {
-      throw new BadRequestException('وقت الانصراف لا يمكن أن يسبق وقت الحضور');
+  private async selfServiceSettings(user: any): Promise<any> {
+    const settings = await this.getSchoolSettings(user.schoolId);
+    if (!settings) {
+      throw new BadRequestException('لم يتم العثور على إعدادات المدرسة');
     }
-    return minutes;
+    assertSelfCheckInOpen('teacher', settings);
+    return settings;
   }
 
   /**
@@ -839,20 +786,7 @@ export class TeacherAttendanceService {
    * would ever set differently.
    */
   async checkOut(user: any, dto: CheckOutTeacherAttendanceDto, req?: any) {
-    const settings = await this.getSchoolSettings(user.schoolId);
-    if (!settings) {
-      throw new BadRequestException('لم يتم العثور على إعدادات المدرسة');
-    }
-    if (!settings.teacherCheckInEnabled) {
-      throw new BadRequestException('التسجيل الذاتي غير مفعّل');
-    }
-    if (
-      !settings.location ||
-      typeof settings.location.lat !== 'number' ||
-      typeof settings.location.lng !== 'number'
-    ) {
-      throw new BadRequestException('لم يتم تحديد موقع المدرسة بعد');
-    }
+    const settings = await this.selfServiceSettings(user);
 
     const today = normalizeDate(new Date());
     const record = await this.teacherAttendanceModel.findOne({
@@ -881,25 +815,11 @@ export class TeacherAttendanceService {
       );
     }
 
-    const distanceMeters = calculateHaversineDistance(
-      { lat: dto.lat, lng: dto.lng },
-      settings.location,
-    );
-    const radius = settings.checkInRadiusMeters || 150;
-    const gpsPassed = distanceMeters <= radius;
-
-    const clientIp = extractClientIp(req);
-    const networkPassed =
-      Array.isArray(settings.schoolNetworkIps) && settings.schoolNetworkIps.includes(clientIp);
-    const remoteDay = !gpsPassed && !networkPassed && this.remoteLearning
+    const site = checkSite(settings, dto, req);
+    const remoteDay = isOffSite(site) && this.remoteLearning
       ? await this.remoteLearning.isRemoteDayForTeacher(user.userId, record.date).catch(() => false)
       : false;
-
-    if (!gpsPassed && !networkPassed && !remoteDay) {
-      throw new ForbiddenException(
-        `الموقع الشبكي والإحداثيات خارج نطاق المدرسة (المسافة: ${distanceMeters} متر)`,
-      );
-    }
+    assertOnSite(site, remoteDay);
 
     const checkOutAt = new Date();
     const daySchedule = resolveDaySchedule(settings, record.date);
@@ -919,12 +839,10 @@ export class TeacherAttendanceService {
     // An early leave only: a planned full-day absence on a day she came in
     // anyway does not turn her check-out into a sanctioned early leave.
     await this.applyEarlyLeaveApproval(record);
-    record.checkOutMethod = 'location';
-    record.checkOutCoordinates = { lat: dto.lat, lng: dto.lng };
-    record.checkOutDistanceMeters = distanceMeters;
-    record.checkOutVerification = { gps: gpsPassed, network: networkPassed };
-    record.checkOutMockLocationSuspected = dto.mockLocationSuspected ?? false;
-    record.workMinutes = this.computeWorkMinutes(record.checkInAt, checkOutAt);
+    Object.assign(record, locationCheckOut(checkOutAt, dto, site));
+    // Both are real instants, so this needs no timezone handling — unlike
+    // lateness, which compares an instant against a wall-clock string.
+    record.workMinutes = workMinutesBetween('teacher', record.checkInAt, checkOutAt);
 
     await record.save();
 
@@ -960,8 +878,7 @@ export class TeacherAttendanceService {
       })
       .lean()
       .exec();
-    record.earlyLeaveApproved = approvedLeave != null;
-    record.approvedLeaveAt = approvedLeave?.leaveAt ?? null;
+    Object.assign(record, earlyLeaveApproval(approvedLeave));
   }
 
   /**
@@ -976,20 +893,7 @@ export class TeacherAttendanceService {
    * back in the building. Verified on site the same way as a check-in.
    */
   async returnFromLeave(user: any, dto: CheckOutTeacherAttendanceDto, req?: any) {
-    const settings = await this.getSchoolSettings(user.schoolId);
-    if (!settings) {
-      throw new BadRequestException('لم يتم العثور على إعدادات المدرسة');
-    }
-    if (!settings.teacherCheckInEnabled) {
-      throw new BadRequestException('التسجيل الذاتي غير مفعّل');
-    }
-    if (
-      !settings.location ||
-      typeof settings.location.lat !== 'number' ||
-      typeof settings.location.lng !== 'number'
-    ) {
-      throw new BadRequestException('لم يتم تحديد موقع المدرسة بعد');
-    }
+    const settings = await this.selfServiceSettings(user);
 
     const today = normalizeDate(new Date());
     // «تسجيل العودة» is for a استئذان, never a planned full-day absence.
@@ -1002,23 +906,13 @@ export class TeacherAttendanceService {
     if (!leave) {
       throw new BadRequestException('لا يوجد استئذان معتمد لك اليوم');
     }
-    if ((leave as any).returnedAt) {
+    if (leave.returnedAt) {
       throw new ConflictException('تم تسجيل عودتك من الاستئذان بالفعل');
     }
 
-    const distanceMeters = calculateHaversineDistance(
-      { lat: dto.lat, lng: dto.lng },
-      settings.location,
-    );
-    const gpsPassed = distanceMeters <= (settings.checkInRadiusMeters || 150);
-    const networkPassed =
-      Array.isArray(settings.schoolNetworkIps) &&
-      settings.schoolNetworkIps.includes(extractClientIp(req));
-    if (!gpsPassed && !networkPassed) {
-      throw new ForbiddenException(
-        `الموقع الشبكي والإحداثيات خارج نطاق المدرسة (المسافة: ${distanceMeters} متر)`,
-      );
-    }
+    // On site in person: a remote-learning day does not cover a return.
+    const site = checkSite(settings, dto, req);
+    assertOnSite(site);
 
     const returnedAt = new Date();
     const record = await this.teacherAttendanceModel.findOne({
@@ -1026,49 +920,35 @@ export class TeacherAttendanceService {
       date: today,
     });
     if (record?.checkOutAt) {
-      (leave as any).departedAt = record.checkOutAt;
-      record.checkOutAt = null as any;
-      record.checkOutMethod = null as any;
-      record.checkOutCoordinates = null as any;
-      record.checkOutDistanceMeters = null as any;
-      record.checkOutVerification = null as any;
-      record.checkOutMockLocationSuspected = false;
-      record.workMinutes = null as any;
-      record.earlyLeaveMinutes = null as any;
-      record.earlyLeaveApproved = false;
-      record.approvedLeaveAt = null as any;
+      leave.departedAt = record.checkOutAt;
+      Object.assign(record, reopenedCheckOut());
       await record.save();
     }
 
-    (leave as any).returnedAt = returnedAt;
-    (leave as any).returnDistanceMeters = distanceMeters;
-    (leave as any).returnVerification = { gps: gpsPassed, network: networkPassed };
-    (leave as any).returnMockLocationSuspected = dto.mockLocationSuspected ?? false;
+    Object.assign(leave, leaveReturnStamp(returnedAt, dto, site));
     await leave.save();
 
-    const teacherName = (leave as any).teacherName || record?.name || 'المعلم';
-    const departed = (leave as any).departedAt
-      ? this.clockTime((leave as any).departedAt, settings.timezone)
+    const teacherName = leave.teacherName || record?.name || 'المعلم';
+    const departed = leave.departedAt
+      ? this.clockTime(leave.departedAt, settings.timezone)
       : leave.leaveAt;
     const back = this.clockTime(returnedAt, settings.timezone);
     try {
       const admins = await this.schoolAdminIds(user.schoolId);
       await Promise.all(
         admins.map((recipientId) =>
-          this.notifications.notify({
-            recipientId,
-            type: 'leave_returned',
-            title: `عادت ${teacherName} من الاستئذان`,
-            body: `خرجت الساعة ${departed} وعادت الساعة ${back}`,
-            data: {
+          this.notifications.notify(
+            leaveReturnedNotification('teacher', recipientId, {
               leaveRequestId: String(leave._id),
-              teacherId: String(leave.teacherId),
-              teacherName,
+              personId: String(leave.teacherId),
+              name: teacherName,
               date: today.toISOString().slice(0, 10),
-              departedAt: (leave as any).departedAt ?? null,
+              departedAt: leave.departedAt ?? null,
               returnedAt,
-            },
-          }),
+              departed,
+              back,
+            }),
+          ),
         ),
       );
     } catch (error: any) {
@@ -1080,10 +960,10 @@ export class TeacherAttendanceService {
       message: 'تم تسجيل عودتك من الاستئذان',
       data: {
         leaveRequestId: String(leave._id),
-        departedAt: (leave as any).departedAt ?? null,
+        departedAt: leave.departedAt ?? null,
         returnedAt,
-        distanceMeters,
-        verification: { gps: gpsPassed, network: networkPassed },
+        distanceMeters: site.distanceMeters,
+        verification: site.verification,
       },
     };
   }
@@ -1732,7 +1612,8 @@ export class TeacherAttendanceService {
       dto.checkInAt !== undefined || dto.checkOutAt !== undefined
         ? await this.getSchoolSettings(user.schoolId)
         : null;
-    const daySchedule = settings ? resolveDaySchedule(settings, record.date) : null;
+    // Without settings this is the empty schedule: no lateness, no expectation.
+    const daySchedule = resolveDaySchedule(settings, record.date);
 
     const checkInAt = dto.checkInAt !== undefined
       ? parseCheckInTime(record.date, dto.checkInAt, settings?.timezone) : record.checkInAt;
@@ -1743,21 +1624,11 @@ export class TeacherAttendanceService {
 
     if (checkInChanged) {
       record.checkInAt = checkInAt;
-      record.method = 'manual';
-      record.coordinates = null;
-      record.distanceMeters = null;
-      record.verification = { gps: false, network: false };
-      record.mockLocationSuspected = false;
+      Object.assign(record, manualCheckIn());
 
       // Lateness is derived from checkInAt, so correcting the time has to
       // correct the figure with it — otherwise a stale value survives the fix.
-      record.lateMinutes = computeLateMinutes(
-        record.checkInAt,
-        daySchedule?.startTime,
-        settings?.timezone,
-      );
-      record.expectedWorkMinutes = daySchedule?.expectedWorkMinutes ?? null;
-      record.isWorkingDay = daySchedule?.isWorkingDay ?? true;
+      Object.assign(record, arrivalFigures(record.checkInAt, daySchedule, settings?.timezone));
 
       // Correcting the clock to show the teacher was on time leaves behind an
       // explanation for a lateness that no longer exists — which reads to a
@@ -1770,14 +1641,10 @@ export class TeacherAttendanceService {
 
     if (checkOutChanged) {
       record.checkOutAt = checkOutAt;
-      record.checkOutMethod = 'manual';
-      record.checkOutCoordinates = null;
-      record.checkOutDistanceMeters = null;
-      record.checkOutVerification = { gps: false, network: false };
-      record.checkOutMockLocationSuspected = false;
+      Object.assign(record, manualCheckOut());
       record.earlyLeaveMinutes = computeEarlyLeaveMinutes(
         record.checkOutAt,
-        daySchedule?.endTime,
+        daySchedule.endTime,
         settings?.timezone,
       );
       // The flag goes with the minutes, from the leaves as they stand now.
@@ -1786,7 +1653,7 @@ export class TeacherAttendanceService {
 
     // Either timestamp moving changes the duration, so this runs after both.
     if ((checkInChanged || checkOutChanged) && record.checkOutAt) {
-      record.workMinutes = this.computeWorkMinutes(record.checkInAt, record.checkOutAt);
+      record.workMinutes = workMinutesBetween('teacher', record.checkInAt, record.checkOutAt);
     }
 
     if (dto.notes !== undefined) {
