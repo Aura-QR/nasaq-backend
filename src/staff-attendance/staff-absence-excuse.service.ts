@@ -21,6 +21,11 @@ import {
 } from '../attendance/attendance.utils';
 import { normalizeDate } from '../common/utils/calendar-day.util';
 import {
+  findPendingAbsenceDays,
+  PendingDaysPerson,
+  PendingDaysSettings,
+} from '../common/presence/presence-pending-days.util';
+import {
   excuseReviewedNotification,
   excuseVerdictNotice,
   findPendingExcuse,
@@ -31,7 +36,7 @@ import {
   stampExcuseReview,
   verdictMessage,
 } from '../common/presence/presence-review.util';
-import { schoolDayHasEnded, schoolNow } from '../teacher-attendance/teacher-presence.util';
+import { schoolNow } from '../teacher-attendance/teacher-presence.util';
 import { ATTENDANCE_STAFF_ROLES } from './dto/staff-attendance.dto';
 import { settingsForStaff } from './staff-schedule.util';
 import {
@@ -164,56 +169,46 @@ export class StaffAbsenceExcuseService {
    * the teacher list: holidays, days before their account or first check-in,
    * and today until their day has ended — on their own hours, if they have them.
    */
-  async pendingDays(user: any, days = 14, nowAt: Date = new Date()) {
+  async pendingDays(
+    user?: { userId?: unknown; schoolId?: unknown } | null,
+    days = 14,
+    nowAt: Date = new Date(),
+  ) {
     const staffId = StaffAbsenceExcuseService.oid(user?.userId);
     if (!staffId) throw new BadRequestException('حساب غير صالح');
 
-    const settings = await this.settingsOf(user?.schoolId);
-    if (settings?.staffCheckInEnabled !== true) {
-      return { status: true, message: 'تسجيل حضور الموظفين غير مفعّل في المدرسة', data: [] };
-    }
-
-    const now = schoolNow(settings?.timezone, nowAt);
-    const today = now.date;
-
-    const [person, firstRecord]: any[] = await Promise.all([
-      this.admins.findById(staffId).select('createdAt workSchedule').lean(),
-      this.records.findOne({ staffId }).sort({ date: 1 }).select('date').lean(),
-    ]);
-    if (!firstRecord) {
-      return { status: true, message: 'لا توجد أيام غياب', data: [] };
-    }
-
-    const from = new Date(today);
-    from.setUTCDate(from.getUTCDate() - (days - 1));
-    const floors = [from, normalizeDate(firstRecord.date)];
-    if (person?.createdAt) floors.push(normalizeDate(person.createdAt));
-    const start = new Date(Math.max(...floors.map((d) => d.getTime())));
-
-    const own = settingsForStaff(settings, person);
-    const todayEnded = schoolDayHasEnded(resolveDaySchedule(own, today).endTime, now.minutes);
-    const end = new Date(today);
-    if (!todayEnded) end.setUTCDate(end.getUTCDate() - 1);
-    if (start > end) return { status: true, message: 'لا توجد أيام غياب', data: [] };
-
-    const workingDays = workingDatesBetween(own, start, end);
-    const range = { $gte: start, $lte: end };
-    const [present, explained] = await Promise.all([
-      this.records.find({ staffId, date: range }).select('date').lean(),
-      this.excuses.find({ staffId, date: range }).select('date').lean(),
-    ]);
-    const seen = new Set<string>([
-      ...present.map((r: any) => dateLabel(r.date)),
-      ...explained.map((r: any) => dateLabel(r.date)),
-    ]);
-
-    const data = workingDays
-      .map((d) => dateLabel(d))
-      .filter((label) => !seen.has(label))
-      .sort((a, b) => b.localeCompare(a))
-      .map((date) => ({ date }));
-
-    return { status: true, message: 'أيام غياب بلا عذر', data };
+    const settings = (await this.settingsOf(user?.schoolId)) as PendingDaysSettings;
+    return findPendingAbsenceDays({
+      personType: 'staff',
+      settings,
+      days,
+      nowAt,
+      loadContext: async () => {
+        const [person, firstRecord] = await Promise.all([
+          this.admins
+            .findById(staffId)
+            .select('createdAt workSchedule')
+            .lean<PendingDaysPerson | null>(),
+          this.records.findOne({ staffId }).sort({ date: 1 }).select('date').lean(),
+        ]);
+        return {
+          person,
+          firstRecordDate: firstRecord?.date,
+          scheduleSettings: settingsForStaff(settings, person) as PendingDaysSettings,
+        };
+      },
+      loadRange: async (start, end) => {
+        const range = { $gte: start, $lte: end };
+        const [present, explained] = await Promise.all([
+          this.records.find({ staffId, date: range }).select('date').lean(),
+          this.excuses.find({ staffId, date: range }).select('date').lean(),
+        ]);
+        return {
+          presentDates: present.map((r) => r.date),
+          excuseDates: explained.map((r) => r.date),
+        };
+      },
+    });
   }
 
   /** The person's own account. Goes to the school for review. */

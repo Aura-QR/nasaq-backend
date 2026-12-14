@@ -16,11 +16,12 @@ import { Admin } from '../admin/schemas/admin.schema';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PermissionsService } from '../permissions/permissions.service';
 import { adminsWhoCanRead } from '../notifications/admin-audience';
-import {
-  resolveDaySchedule,
-  workingDatesBetween,
-} from '../attendance/attendance.utils';
+import { workingDatesBetween } from '../attendance/attendance.utils';
 import { normalizeDate } from '../common/utils/calendar-day.util';
+import {
+  findPendingAbsenceDays,
+  PendingDaysSettings,
+} from '../common/presence/presence-pending-days.util';
 import {
   excuseReviewedNotification,
   excuseVerdictNotice,
@@ -32,7 +33,7 @@ import {
   stampExcuseReview,
   verdictMessage,
 } from '../common/presence/presence-review.util';
-import { schoolDayHasEnded, schoolNow, worksOn } from './teacher-presence.util';
+import { schoolNow, worksOn } from './teacher-presence.util';
 import {
   ListAbsenceExcusesDto,
   ReviewAbsenceExcuseDto,
@@ -166,86 +167,56 @@ export class TeacherAbsenceExcuseService {
    * A school that does not use teacher check-in gets an empty list: with no
    * check-ins, every teacher reads as absent every day.
    */
-  async pendingDays(user: any, days = 14, nowAt: Date = new Date()) {
+  async pendingDays(
+    user?: { userId?: unknown; schoolId?: unknown } | null,
+    days = 14,
+    nowAt: Date = new Date(),
+  ) {
     const teacherId = TeacherAbsenceExcuseService.toObjectId(user?.userId);
     if (!teacherId) throw new BadRequestException('حساب غير صالح');
 
-    const settings = await this.settingsOf(user?.schoolId);
-    if (settings?.teacherCheckInEnabled !== true) {
-      return { status: true, message: 'تسجيل حضور المعلمين غير مفعّل في المدرسة', data: [] };
-    }
-
-    const now = schoolNow(settings?.timezone, nowAt);
-    const today = now.date;
-
-    const [teacher, firstRecord] = await Promise.all([
-      this.teacherModel.findById(teacherId).select('hireDate workDays').lean().exec() as any,
-      this.attendanceModel
-        .findOne({ teacherId })
-        .sort({ date: 1 })
-        .select('date')
-        .lean()
-        .exec() as any,
-    ]);
-
-    if (!firstRecord) {
-      // She has never recorded attendance, so there is no day to call an
-      // absence yet.
-      return { status: true, message: 'لا توجد أيام غياب', data: [] };
-    }
-
-    const from = new Date(today);
-    from.setUTCDate(from.getUTCDate() - (days - 1));
-    const floors = [from, normalizeDate(firstRecord.date)];
-    if (teacher?.hireDate) floors.push(normalizeDate(teacher.hireDate));
-    const start = new Date(Math.max(...floors.map((d) => d.getTime())));
-
-    // Today counts only once it is over.
-    const todaySchedule = resolveDaySchedule(settings, today);
-    const todayEnded = schoolDayHasEnded(todaySchedule.endTime, now.minutes);
-    const end = new Date(today);
-    if (!todayEnded) end.setUTCDate(end.getUTCDate() - 1);
-
-    if (start > end) {
-      return { status: true, message: 'لا توجد أيام غياب', data: [] };
-    }
-
-    const workingDays = workingDatesBetween(settings, start, end).filter((d) =>
-      worksOn(teacher?.workDays, d),
-    );
-    if (workingDays.length === 0) {
-      return { status: true, message: 'لا توجد أيام غياب', data: [] };
-    }
-
-    const [present, explained] = await Promise.all([
-      this.attendanceModel
-        .find({ teacherId, date: { $gte: start, $lte: end } })
-        .select('date')
-        .lean()
-        .exec(),
-      this.excuseModel
-        .find({ teacherId, date: { $gte: start, $lte: end } })
-        .select('date')
-        .lean()
-        .exec(),
-    ]);
-
-    // A day off agreed ahead («غياب مسبق») has nothing to explain.
-    const planned = (await this.plannedAbsenceDates(start, end, teacherId)).get(String(teacherId)) ?? new Set<string>();
-    const seen = new Set<string>([
-      ...present.map((r: any) => TeacherAbsenceExcuseService.dateLabel(r.date)),
-      ...explained.map((r: any) => TeacherAbsenceExcuseService.dateLabel(r.date)),
-      ...planned,
-    ]);
-
-    const data = workingDays
-      .map((d) => TeacherAbsenceExcuseService.dateLabel(d))
-      .filter((label) => !seen.has(label))
-      // Newest first: the day she is most likely answering for.
-      .sort((a, b) => b.localeCompare(a))
-      .map((date) => ({ date }));
-
-    return { status: true, message: 'أيام غياب بلا عذر', data };
+    const settings = (await this.settingsOf(user?.schoolId)) as PendingDaysSettings | null;
+    return findPendingAbsenceDays({
+      personType: 'teacher',
+      settings,
+      days,
+      nowAt,
+      loadContext: async () => {
+        const [teacher, firstRecord] = await Promise.all([
+          this.teacherModel.findById(teacherId).select('hireDate workDays').lean().exec(),
+          this.attendanceModel
+            .findOne({ teacherId })
+            .sort({ date: 1 })
+            .select('date')
+            .lean()
+            .exec(),
+        ]);
+        return { person: teacher, firstRecordDate: firstRecord?.date };
+      },
+      loadRange: async (start, end) => {
+        const [present, explained] = await Promise.all([
+          this.attendanceModel
+            .find({ teacherId, date: { $gte: start, $lte: end } })
+            .select('date')
+            .lean()
+            .exec(),
+          this.excuseModel
+            .find({ teacherId, date: { $gte: start, $lte: end } })
+            .select('date')
+            .lean()
+            .exec(),
+        ]);
+        // A day off agreed ahead («غياب مسبق») has nothing to explain.
+        const plannedDates =
+          (await this.plannedAbsenceDates(start, end, teacherId)).get(String(teacherId)) ??
+          new Set<string>();
+        return {
+          presentDates: present.map((r) => r.date),
+          excuseDates: explained.map((r) => r.date),
+          plannedDates,
+        };
+      },
+    });
   }
 
   /**
