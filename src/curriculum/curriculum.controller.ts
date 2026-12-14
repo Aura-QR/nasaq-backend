@@ -30,7 +30,7 @@ import { CheckAbilities } from '../casl/decorators/check-abilities.decorator';
 @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR, Role.TEACHER)
 export class CurriculumController {
   constructor(private readonly service: CurriculumService) {}
-  @Roles(Role.OWNER, Role.MANAGER)
+  @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR)
   @CheckAbilities({ action: 'create', subject: 'Curriculum' })
   @Post('import')
   import(@Body() dto: ImportCurriculumDto) {
@@ -46,13 +46,13 @@ export class CurriculumController {
   lessons(@Param('id', MongoIdPipe) id: string) {
     return this.service.listLessons(id);
   }
-  @Roles(Role.OWNER, Role.MANAGER)
+  @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR)
   @CheckAbilities({ action: 'create', subject: 'Curriculum' })
   @Post('units')
   createUnit(@Body() dto: CreateCurriculumUnitDto) {
     return this.service.createUnit(dto);
   }
-  @Roles(Role.OWNER, Role.MANAGER)
+  @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR)
   @CheckAbilities({ action: 'update', subject: 'Curriculum' })
   @Patch('units/:id')
   updateUnit(
@@ -61,13 +61,13 @@ export class CurriculumController {
   ) {
     return this.service.updateUnit(id, dto);
   }
-  @Roles(Role.OWNER, Role.MANAGER)
+  @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR)
   @CheckAbilities({ action: 'delete', subject: 'Curriculum' })
   @Delete('units/:id')
   deleteUnit(@Param('id', MongoIdPipe) id: string) {
     return this.service.deleteUnit(id);
   }
-  @Roles(Role.OWNER, Role.MANAGER)
+  @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR)
   @CheckAbilities({ action: 'create', subject: 'Curriculum' })
   @Post('units/:id/lessons')
   createLesson(
@@ -76,7 +76,7 @@ export class CurriculumController {
   ) {
     return this.service.createLesson(id, dto);
   }
-  @Roles(Role.OWNER, Role.MANAGER)
+  @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR)
   @CheckAbilities({ action: 'create', subject: 'Curriculum' })
   @Post('units/:id/lessons-bulk')
   createLessonsBulk(
@@ -85,7 +85,7 @@ export class CurriculumController {
   ) {
     return this.service.createLessonsBulk(id, dto);
   }
-  @Roles(Role.OWNER, Role.MANAGER)
+  @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR)
   @CheckAbilities({ action: 'update', subject: 'Curriculum' })
   @Patch('lessons/:id')
   updateLesson(
@@ -94,7 +94,7 @@ export class CurriculumController {
   ) {
     return this.service.updateLesson(id, dto);
   }
-  @Roles(Role.OWNER, Role.MANAGER)
+  @Roles(Role.OWNER, Role.MANAGER, Role.SUPERVISOR)
   @CheckAbilities({ action: 'delete', subject: 'Curriculum' })
   @Delete('lessons/:id')
   deleteLesson(@Param('id', MongoIdPipe) id: string) {
