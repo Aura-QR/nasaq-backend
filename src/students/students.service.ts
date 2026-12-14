@@ -21,6 +21,7 @@ import { FinancialRecordService } from 'src/financial/financial-record.service';
 import { BusService } from 'src/financial/bus.service';
 import { StudentFinancialRecord } from '../financial/schemas/student-financial-record.schema';
 import { generateOtp, otpExpiry as otpExpiryDate } from '../common/utils/otp.util';
+import { todayAtSchool } from '../common/utils/school-date.util';
 import { CredentialsDeliveryService } from 'src/messaging/credentials-delivery.service';
 
 @Injectable()
@@ -66,7 +67,7 @@ export class StudentsService {
 
 
 
-    const currentYear = new Date().getFullYear();
+    const currentYear = Number(todayAtSchool().slice(0, 4));
     const year = currentYear.toString().slice(-2);
 
     

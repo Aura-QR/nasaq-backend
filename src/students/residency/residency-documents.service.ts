@@ -10,6 +10,7 @@ import { StudentResidencyDocument } from './residency-document.schema';
 import { ReviewResidencyDocumentDto, SubmitResidencyDocumentDto } from './residency-document.dto';
 import { RESIDENCY_UPLOAD_DIR } from './multer-residency.config';
 import { resolveNationalityCode } from '../../common/constants/nationalities.constant';
+import { todayAtSchool } from '../../common/utils/school-date.util';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { PermissionsService } from '../../permissions/permissions.service';
 import { adminsWhoCanRead } from '../../notifications/admin-audience';
@@ -287,7 +288,5 @@ export function studentName(s: any): string {
 }
 
 export function startOfToday(): Date {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  return d;
+  return new Date(`${todayAtSchool()}T00:00:00.000Z`);
 }

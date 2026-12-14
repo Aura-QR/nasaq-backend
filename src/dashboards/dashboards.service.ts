@@ -12,6 +12,7 @@ import { Expense } from 'src/expenses/schemas/expense.schema';
 import { StudentFinancialRecord } from 'src/financial/schemas/student-financial-record.schema';
 import { Enrollment } from 'src/enrollments/schemas/enrollment.schema';
 import { TeacherAttendanceService } from 'src/teacher-attendance/teacher-attendance.service';
+import { todayAtSchool } from '../common/utils/school-date.util';
 
 @Injectable()
 export class DashboardsService {
@@ -296,14 +297,11 @@ export class DashboardsService {
   }
 
   private async getTodayAttendanceCount() {
-    const startOfDay = new Date();
-    startOfDay.setHours(0, 0, 0, 0);
-
-    const endOfDay = new Date();
-    endOfDay.setHours(23, 59, 59, 999);
+    const day = new Date(`${todayAtSchool()}T00:00:00.000Z`);
+    const nextDay = new Date(day.getTime() + 24 * 60 * 60 * 1000);
 
     const records = await this.attendanceModel.countDocuments({
-      date: { $gte: startOfDay, $lte: endOfDay },
+      date: { $gte: day, $lt: nextDay },
     });
 
     return records;

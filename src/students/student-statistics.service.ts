@@ -10,6 +10,7 @@ import { School } from '../platform/schools/schemas/school.schema';
 import { TenantContextService } from '../tenancy/tenant-context.service';
 import { StudentResidencyDocument } from './residency/residency-document.schema';
 import { NATIONALITIES, resolveNationalityCode } from '../common/constants/nationalities.constant';
+import { startOfToday } from './residency/residency-documents.service';
 
 export interface StudentStatisticsFilters {
   stageId?: string;
@@ -255,8 +256,7 @@ export class StudentStatisticsService {
       .lean()
       .exec();
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const today = startOfToday();
     const soon = new Date(today.getTime() + 30 * 24 * 60 * 60 * 1000);
 
     const current = new Map<string, any>();

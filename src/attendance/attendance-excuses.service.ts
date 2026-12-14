@@ -13,6 +13,7 @@ import {
   SubmitAbsenceExcuseDto,
 } from './dto/absence-excuse.dto';
 import { AttendanceRules, AttendanceDeps } from './attendance-rules';
+import { todayAtSchool } from '../common/utils/school-date.util';
 
 /** Absence excuses: what a family still owes, sending one, and the school's review. */
 export class AttendanceExcusesService {
@@ -46,8 +47,7 @@ export class AttendanceExcusesService {
    * days must still be there to answer.
    */
   async pendingExcuses(user: any, days = 14) {
-    const since = new Date();
-    since.setUTCHours(0, 0, 0, 0);
+    const since = new Date(`${todayAtSchool()}T00:00:00.000Z`);
     since.setUTCDate(since.getUTCDate() - days);
 
     const rows = await this.attendanceModel
