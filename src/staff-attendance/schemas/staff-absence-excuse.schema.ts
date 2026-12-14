@@ -1,10 +1,7 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document, Schema as MongooseSchema, Types } from 'mongoose';
 import { tenantScopedPlugin } from 'src/tenancy/plugins/tenant-scoped.plugin';
-import {
-  EXCUSE_STATUSES,
-  ExcuseStatus,
-} from '../../teacher-attendance/schemas/teacher-absence-excuse.schema';
+import { EXCUSE_STATUSES, ExcuseStatus } from '../../common/presence/presence-statuses';
 
 /**
  * عذر غياب موظف — a supervisor's, manager's or service worker's account of a

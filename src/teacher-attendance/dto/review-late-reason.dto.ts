@@ -7,8 +7,13 @@ import {
   IsString,
   MaxLength,
 } from 'class-validator';
+import {
+  LATE_REASON_QUEUE_STATUSES,
+  REVIEW_VERDICTS,
+} from '../../common/presence/presence-statuses';
 
-export const LATE_REASON_VERDICTS = ['accepted', 'rejected'] as const;
+// The same two rulings as every presence review; the name stays for its importers.
+export const LATE_REASON_VERDICTS = REVIEW_VERDICTS;
 
 /**
  * The school's ruling on a teacher's account of a lateness.
@@ -38,9 +43,9 @@ export class ReviewLateReasonDto {
 
 /** Filters for the review list. */
 export class ListLateReasonsDto {
-  @ApiPropertyOptional({ enum: ['pending', 'accepted', 'rejected', 'missing'] })
+  @ApiPropertyOptional({ enum: LATE_REASON_QUEUE_STATUSES })
   @IsOptional()
-  @IsIn(['pending', 'accepted', 'rejected', 'missing'])
+  @IsIn(LATE_REASON_QUEUE_STATUSES)
   status?: string;
 
   @ApiPropertyOptional({ example: '2026-09-01' })

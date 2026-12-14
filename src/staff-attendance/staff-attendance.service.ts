@@ -26,6 +26,15 @@ import {
   resolveDaySchedule,
 } from '../attendance/attendance.utils';
 import { normalizeDate } from '../common/utils/calendar-day.util';
+import {
+  assertLateReasonReviewable,
+  lateReasonQueueFilter,
+  lateReasonReviewedNotification,
+  lateReasonReviewResult,
+  reviewerName,
+  reviewNoteFor,
+  stampLateReasonReview,
+} from '../common/presence/presence-review.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PermissionsService } from '../permissions/permissions.service';
 import { adminsWhoCanRead } from '../notifications/admin-audience';
@@ -766,20 +775,11 @@ export class StaffAttendanceService {
     page = 1,
     limit = 20,
   ) {
-    const filter: any = { ...this.scope(user), lateMinutes: { $gt: 0 } };
-
-    switch (filters.status ?? 'pending') {
-      case 'missing':
-        filter.lateReason = null;
-        break;
-      case 'accepted':
-      case 'rejected':
-        filter.lateReasonStatus = filters.status;
-        break;
-      default:
-        filter.lateReason = { $ne: null };
-        filter.lateReasonStatus = 'pending';
-    }
+    const filter: any = {
+      ...this.scope(user),
+      lateMinutes: { $gt: 0 },
+      ...lateReasonQueueFilter(filters.status),
+    };
 
     if (filters.staffId) filter.staffId = this.objectId(filters.staffId);
     if (filters.dateFrom || filters.dateTo) {
@@ -837,66 +837,36 @@ export class StaffAttendanceService {
       _id: this.objectId(id),
     });
 
-    if (!record) throw new NotFoundException('سجل الحضور غير موجود');
-    if (!record.lateReason) {
-      throw new BadRequestException('لا يوجد سبب تأخير لمراجعته');
-    }
-    if (record.lateReasonStatus && record.lateReasonStatus !== 'pending') {
-      throw new ConflictException('تمت مراجعة هذا السبب بالفعل');
-    }
+    assertLateReasonReviewable(record);
 
     // Nobody rules on their own lateness, for the same reason nobody edits
     // their own attendance record here.
     this.assertNotOwnRecord(user, record.staffId);
 
-    const note = (dto.note ?? '').trim();
-    if (dto.verdict === 'rejected' && !note) {
-      throw new BadRequestException('اذكر سبب رفض العذر');
-    }
+    const note = reviewNoteFor(dto.verdict, dto.note);
 
-    record.lateReasonStatus = dto.verdict;
-    record.lateReasonReviewedBy = this.objectId(String(user.userId));
-    record.lateReasonReviewedByName = user.name ?? user.username ?? '';
-    record.lateReasonReviewedAt = new Date();
-    record.lateReasonReviewNote = note;
+    stampLateReasonReview(record, {
+      status: dto.verdict,
+      by: this.objectId(String(user.userId)),
+      byName: reviewerName('staff', user),
+      note,
+    });
     await record.save();
 
     const dateLabel = new Date(record.date).toISOString().slice(0, 10);
-    const accepted = dto.verdict === 'accepted';
 
     // Never let a failed notice undo a saved ruling.
     try {
-      await this.notifications.notify({
-        recipientId: record.staffId,
-        type: 'staff_late_reason_reviewed',
-        title: accepted ? 'تم قبول عذر التأخير' : 'لم يُقبل عذر التأخير',
-        body: [`تأخير ${dateLabel} · ${record.lateMinutes} دقيقة`, note]
-          .filter(Boolean)
-          .join(' — '),
-        data: {
-          attendanceId: String(record._id),
-          date: dateLabel,
-          lateMinutes: record.lateMinutes,
-          lateReasonStatus: record.lateReasonStatus,
-          note,
-        },
-      });
+      await this.notifications.notify(
+        lateReasonReviewedNotification('staff', record.staffId, record, dto.verdict, dateLabel, note),
+      );
     } catch (error: any) {
       this.logger.error(
         `Could not announce staff late verdict on ${record._id}: ${error?.message}`,
       );
     }
 
-    return {
-      status: true,
-      message: accepted ? 'تم قبول العذر' : 'تم رفض العذر',
-      data: {
-        attendanceId: String(record._id),
-        lateReasonStatus: record.lateReasonStatus,
-        lateReasonReviewNote: record.lateReasonReviewNote,
-        lateReasonReviewedAt: record.lateReasonReviewedAt,
-      },
-    };
+    return lateReasonReviewResult(dto.verdict, record);
   }
 
   // ──────────────────────────────────────────────── الاستئذان

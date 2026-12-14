@@ -206,4 +206,17 @@ describe('Excuse status compatibility', () => {
     expect(await validate(plainToInstance(ListAbsenceExcusesDto, { status }))).toEqual([]);
     expect(await validate(plainToInstance(ListStaffAbsenceExcusesDto, { status }))).toEqual([]);
   });
+
+  it('keeps the exact DTO validation messages', async () => {
+    const constraints = async (type: new () => object, value: object) =>
+      (await validate(plainToInstance(type, value))).map(error => error.constraints);
+    for (const review of [ReviewAbsenceExcuseDto, ReviewStaffAbsenceExcuseDto]) {
+      expect(await constraints(review, { verdict: 'pending' }))
+        .toEqual([{ isIn: 'verdict must be one of the following values: accepted, rejected' }]);
+    }
+    for (const list of [ListAbsenceExcusesDto, ListStaffAbsenceExcusesDto]) {
+      expect(await constraints(list, { status: 'missing' }))
+        .toEqual([{ isIn: 'status must be one of the following values: pending, accepted, rejected, marked_present' }]);
+    }
+  });
 });

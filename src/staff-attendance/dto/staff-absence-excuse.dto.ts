@@ -8,6 +8,12 @@ import {
   Matches,
   MaxLength,
 } from 'class-validator';
+import {
+  EXCUSE_STATUSES,
+  ExcuseStatus,
+  REVIEW_VERDICTS,
+  ReviewVerdict,
+} from '../../common/presence/presence-statuses';
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -42,9 +48,9 @@ export class RecordStaffAbsenceExcuseDto extends SubmitStaffAbsenceExcuseDto {
 }
 
 export class ReviewStaffAbsenceExcuseDto {
-  @IsIn(['accepted', 'rejected'])
-  @ApiProperty({ enum: ['accepted', 'rejected'] })
-  verdict: 'accepted' | 'rejected';
+  @IsIn(REVIEW_VERDICTS)
+  @ApiProperty({ enum: REVIEW_VERDICTS })
+  verdict: ReviewVerdict;
 
   /** Required on a rejection; enforced in the service. */
   @IsString()
@@ -55,13 +61,13 @@ export class ReviewStaffAbsenceExcuseDto {
 }
 
 export class ListStaffAbsenceExcusesDto {
-  @IsIn(['pending', 'accepted', 'rejected', 'marked_present'])
+  @IsIn(EXCUSE_STATUSES)
   @IsOptional()
   @ApiPropertyOptional({
-    enum: ['pending', 'accepted', 'rejected', 'marked_present'],
+    enum: EXCUSE_STATUSES,
     default: 'pending',
   })
-  status?: 'pending' | 'accepted' | 'rejected' | 'marked_present';
+  status?: ExcuseStatus;
 
   @Matches(DATE_PATTERN, { message: 'from يجب أن يكون بصيغة YYYY-MM-DD' })
   @IsOptional()

@@ -20,6 +20,17 @@ import {
   workingDatesBetween,
 } from '../attendance/attendance.utils';
 import { normalizeDate } from '../common/utils/calendar-day.util';
+import {
+  excuseReviewedNotification,
+  excuseVerdictNotice,
+  findPendingExcuse,
+  markedPresentMessage,
+  markedPresentNotice,
+  reviewerName,
+  reviewNoteFor,
+  stampExcuseReview,
+  verdictMessage,
+} from '../common/presence/presence-review.util';
 import { schoolDayHasEnded, schoolNow } from '../teacher-attendance/teacher-presence.util';
 import { ATTENDANCE_STAFF_ROLES } from './dto/staff-attendance.dto';
 import { settingsForStaff } from './staff-schedule.util';
@@ -243,7 +254,7 @@ export class StaffAbsenceExcuseService {
     await this.assertExcusable(user?.schoolId, person._id, date);
 
     const now = new Date();
-    const byName = user?.name ?? user?.username ?? '';
+    const byName = reviewerName('staff', user);
     const excuse = await this.excuses.create({
       staffId: person._id,
       staffName: displayNameOf(person),
@@ -306,28 +317,22 @@ export class StaffAbsenceExcuseService {
     const excuse = await this.findPending(id);
     this.assertNotOwn(user, excuse.staffId);
 
-    const note = (dto.note ?? '').trim();
-    if (dto.verdict === 'rejected' && !note) {
-      throw new BadRequestException('اذكر سبب رفض العذر');
-    }
+    const note = reviewNoteFor(dto.verdict, dto.note);
 
-    excuse.status = dto.verdict;
-    excuse.reviewedBy = StaffAbsenceExcuseService.oid(user?.userId);
-    excuse.reviewedByName = user?.name ?? user?.username ?? '';
-    excuse.reviewedAt = new Date();
-    excuse.reviewNote = note;
+    stampExcuseReview(excuse, {
+      status: dto.verdict,
+      by: StaffAbsenceExcuseService.oid(user?.userId),
+      byName: reviewerName('staff', user),
+      note,
+    });
     await excuse.save();
 
-    const accepted = dto.verdict === 'accepted';
-    await this.tell(
-      excuse,
-      accepted ? 'تم قبول عذر الغياب' : 'لم يُقبل عذر الغياب',
-      [`غياب ${dateLabel(excuse.date)}`, note].filter(Boolean).join(' — '),
-    );
+    const { title, body } = excuseVerdictNotice(dto.verdict, dateLabel(excuse.date), note);
+    await this.tell(excuse, title, body);
 
     return {
       status: true,
-      message: accepted ? 'تم قبول العذر' : 'تم رفض العذر',
+      message: verdictMessage(dto.verdict),
       data: this.view(excuse),
     };
   }
@@ -357,35 +362,28 @@ export class StaffAbsenceExcuseService {
       } as any);
     }
 
-    excuse.status = 'marked_present';
-    excuse.reviewedBy = StaffAbsenceExcuseService.oid(user?.userId);
-    excuse.reviewedByName = user?.name ?? user?.username ?? '';
-    excuse.reviewedAt = new Date();
-    excuse.reviewNote = (note ?? '').trim();
+    stampExcuseReview(excuse, {
+      status: 'marked_present',
+      by: StaffAbsenceExcuseService.oid(user?.userId),
+      byName: reviewerName('staff', user),
+      note: (note ?? '').trim(),
+    });
     await excuse.save();
 
-    await this.tell(
-      excuse,
-      'سُجِّل حضورك',
-      [`يوم ${day} مسجّل حضورًا لا غيابًا`, excuse.reviewNote].filter(Boolean).join(' — '),
-    );
+    const { title, body } = markedPresentNotice(day, excuse.reviewNote);
+    await this.tell(excuse, title, body);
 
     return {
       status: true,
-      message: 'سُجِّل حضور الموظف لهذا اليوم وأُغلق العذر',
+      message: markedPresentMessage('staff'),
       data: this.view(excuse),
     };
   }
 
-  private async findPending(id: string) {
-    const excuseId = StaffAbsenceExcuseService.oid(id);
-    if (!excuseId) throw new BadRequestException('معرّف العذر غير صالح');
-    const excuse = await this.excuses.findById(excuseId);
-    if (!excuse) throw new NotFoundException('العذر غير موجود');
-    if (excuse.status !== 'pending') {
-      throw new ConflictException('تمت مراجعة هذا العذر بالفعل');
-    }
-    return excuse;
+  private findPending(id: string) {
+    return findPendingExcuse(id, StaffAbsenceExcuseService.oid, (excuseId) =>
+      this.excuses.findById(excuseId),
+    );
   }
 
   private view(r: any) {
@@ -439,18 +437,12 @@ export class StaffAbsenceExcuseService {
   /** Tell the person what became of it. Never throws. */
   private async tell(excuse: any, title: string, body: string) {
     try {
-      await this.notifications.notify({
-        recipientId: excuse.staffId,
-        type: 'staff_absence_excuse_reviewed',
-        title,
-        body,
-        data: {
-          excuseId: String(excuse._id),
-          date: dateLabel(excuse.date),
-          status: excuse.status,
-          note: excuse.reviewNote ?? '',
-        },
-      });
+      await this.notifications.notify(
+        excuseReviewedNotification('staff', excuse.staffId, excuse, dateLabel(excuse.date), {
+          title,
+          body,
+        }),
+      );
     } catch (error: any) {
       this.logger.error(`Could not notify on staff excuse ${excuse?._id}: ${error?.message}`);
     }

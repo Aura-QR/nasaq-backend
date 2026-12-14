@@ -1,6 +1,7 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document, Schema as MongooseSchema, Types } from 'mongoose';
 import { tenantScopedPlugin } from '../../tenancy/plugins/tenant-scoped.plugin';
+import { LATE_REASON_STATUSES, LateReasonStatus } from '../../common/presence/presence-statuses';
 import { ATTENDANCE_STAFF_ROLES } from '../dto/staff-attendance.dto';
 
 @Schema({ collection: 'staffAttendance', timestamps: true })
@@ -86,10 +87,10 @@ export class StaffAttendance extends Document {
    */
   @Prop({
     type: String,
-    enum: ['pending', 'accepted', 'rejected'],
+    enum: LATE_REASON_STATUSES,
     default: null,
   })
-  lateReasonStatus: 'pending' | 'accepted' | 'rejected' | null;
+  lateReasonStatus: LateReasonStatus | null;
 
   @Prop({ type: MongooseSchema.Types.ObjectId, default: null })
   lateReasonReviewedBy: Types.ObjectId | null;

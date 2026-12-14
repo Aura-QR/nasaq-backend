@@ -1,6 +1,7 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document, Schema as MongooseSchema, Types } from 'mongoose';
 import { tenantScopedPlugin } from 'src/tenancy/plugins/tenant-scoped.plugin';
+import { LATE_REASON_STATUSES, LateReasonStatus } from '../../common/presence/presence-statuses';
 
 @Schema({ collection: 'teacherAttendance', timestamps: true })
 export class TeacherAttendance extends Document {
@@ -100,8 +101,8 @@ export class TeacherAttendance extends Document {
    * null means none was given yet; 'pending' is an explanation waiting on the
    * school — the state the review list exists to empty.
    */
-  @Prop({ type: String, enum: ['pending', 'accepted', 'rejected'], default: null })
-  lateReasonStatus: 'pending' | 'accepted' | 'rejected' | null;
+  @Prop({ type: String, enum: LATE_REASON_STATUSES, default: null })
+  lateReasonStatus: LateReasonStatus | null;
 
   @Prop({ type: MongooseSchema.Types.ObjectId, default: null })
   lateReasonReviewedBy: Types.ObjectId | null;

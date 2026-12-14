@@ -3,7 +3,6 @@ import {
   ConflictException,
   Injectable,
   Logger,
-  NotFoundException,
   Optional,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
@@ -22,6 +21,17 @@ import {
   workingDatesBetween,
 } from '../attendance/attendance.utils';
 import { normalizeDate } from '../common/utils/calendar-day.util';
+import {
+  excuseReviewedNotification,
+  excuseVerdictNotice,
+  findPendingExcuse,
+  markedPresentMessage,
+  markedPresentNotice,
+  reviewerName,
+  reviewNoteFor,
+  stampExcuseReview,
+  verdictMessage,
+} from '../common/presence/presence-review.util';
 import { schoolDayHasEnded, schoolNow, worksOn } from './teacher-presence.util';
 import {
   ListAbsenceExcusesDto,
@@ -399,45 +409,30 @@ export class TeacherAbsenceExcuseService {
 
   /** Accept or refuse. The teacher is told either way. */
   async review(id: string, user: any, dto: ReviewAbsenceExcuseDto) {
-    const excuseId = TeacherAbsenceExcuseService.toObjectId(id);
-    if (!excuseId) throw new BadRequestException('معرّف العذر غير صالح');
+    const excuse = await this.pendingExcuse(id);
+    const note = reviewNoteFor(dto.verdict, dto.note);
 
-    const excuse = await this.excuseModel.findById(excuseId);
-    if (!excuse) throw new NotFoundException('العذر غير موجود');
-    if (excuse.status !== 'pending') {
-      throw new ConflictException('تمت مراجعة هذا العذر بالفعل');
-    }
-
-    const note = (dto.note ?? '').trim();
-    // A refusal with no reason is the one thing a teacher cannot answer.
-    if (dto.verdict === 'rejected' && !note) {
-      throw new BadRequestException('اذكر سبب رفض العذر');
-    }
-
-    excuse.status = dto.verdict;
-    excuse.reviewedBy = TeacherAbsenceExcuseService.toObjectId(user?.userId);
-    excuse.reviewedByName = user?.name ?? '';
-    excuse.reviewedAt = new Date();
-    excuse.reviewNote = note;
+    stampExcuseReview(excuse, {
+      status: dto.verdict,
+      by: TeacherAbsenceExcuseService.toObjectId(user?.userId),
+      byName: reviewerName('teacher', user),
+      note,
+    });
     await excuse.save();
 
     const dateLabel = TeacherAbsenceExcuseService.dateLabel(excuse.date);
-    const accepted = dto.verdict === 'accepted';
 
     // Never let a failed notice undo a saved ruling.
     try {
-      await this.notifications.notify({
-        recipientId: excuse.teacherId,
-        type: 'teacher_absence_excuse_reviewed',
-        title: accepted ? 'تم قبول عذر الغياب' : 'لم يُقبل عذر الغياب',
-        body: [`غياب ${dateLabel}`, note].filter(Boolean).join(' — '),
-        data: {
-          excuseId: String(excuse._id),
-          date: dateLabel,
-          status: excuse.status,
-          note,
-        },
-      });
+      await this.notifications.notify(
+        excuseReviewedNotification(
+          'teacher',
+          excuse.teacherId,
+          excuse,
+          dateLabel,
+          excuseVerdictNotice(dto.verdict, dateLabel, note),
+        ),
+      );
     } catch (error: any) {
       this.logger.error(
         `Could not announce excuse verdict on ${excuse._id}: ${error?.message}`,
@@ -446,7 +441,7 @@ export class TeacherAbsenceExcuseService {
 
     return {
       status: true,
-      message: accepted ? 'تم قبول العذر' : 'تم رفض العذر',
+      message: verdictMessage(dto.verdict),
       data: {
         id: String(excuse._id),
         status: excuse.status,
@@ -458,15 +453,13 @@ export class TeacherAbsenceExcuseService {
 
   /** A pending excuse, or the reason it cannot be acted on. */
   async findPending(id: string) {
-    const excuseId = TeacherAbsenceExcuseService.toObjectId(id);
-    if (!excuseId) throw new BadRequestException('معرّف العذر غير صالح');
+    return this.pendingExcuse(id);
+  }
 
-    const excuse = await this.excuseModel.findById(excuseId);
-    if (!excuse) throw new NotFoundException('العذر غير موجود');
-    if (excuse.status !== 'pending') {
-      throw new ConflictException('تمت مراجعة هذا العذر بالفعل');
-    }
-    return excuse;
+  private pendingExcuse(id: string) {
+    return findPendingExcuse(id, TeacherAbsenceExcuseService.toObjectId, (excuseId) =>
+      this.excuseModel.findById(excuseId),
+    );
   }
 
   /**
@@ -480,29 +473,25 @@ export class TeacherAbsenceExcuseService {
   async markPresent(id: string, user: any, note?: string) {
     const excuse = await this.findPending(id);
 
-    excuse.status = 'marked_present';
-    excuse.reviewedBy = TeacherAbsenceExcuseService.toObjectId(user?.userId);
-    excuse.reviewedByName = user?.name ?? '';
-    excuse.reviewedAt = new Date();
-    excuse.reviewNote = (note ?? '').trim();
+    stampExcuseReview(excuse, {
+      status: 'marked_present',
+      by: TeacherAbsenceExcuseService.toObjectId(user?.userId),
+      byName: reviewerName('teacher', user),
+      note: (note ?? '').trim(),
+    });
     await excuse.save();
 
     const dateLabel = TeacherAbsenceExcuseService.dateLabel(excuse.date);
     try {
-      await this.notifications.notify({
-        recipientId: excuse.teacherId,
-        type: 'teacher_absence_excuse_reviewed',
-        title: 'سُجِّل حضورك',
-        body: [`يوم ${dateLabel} مسجّل حضورًا لا غيابًا`, excuse.reviewNote]
-          .filter(Boolean)
-          .join(' — '),
-        data: {
-          excuseId: String(excuse._id),
-          date: dateLabel,
-          status: excuse.status,
-          note: excuse.reviewNote,
-        },
-      });
+      await this.notifications.notify(
+        excuseReviewedNotification(
+          'teacher',
+          excuse.teacherId,
+          excuse,
+          dateLabel,
+          markedPresentNotice(dateLabel, excuse.reviewNote),
+        ),
+      );
     } catch (error: any) {
       this.logger.error(
         `Could not announce marked-present on ${excuse._id}: ${error?.message}`,
@@ -511,7 +500,7 @@ export class TeacherAbsenceExcuseService {
 
     return {
       status: true,
-      message: 'سُجِّل حضور المعلم لهذا اليوم وأُغلق العذر',
+      message: markedPresentMessage('teacher'),
       data: {
         id: String(excuse._id),
         status: excuse.status,
