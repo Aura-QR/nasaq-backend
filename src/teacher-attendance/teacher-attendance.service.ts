@@ -241,7 +241,8 @@ export class TeacherAttendanceService {
    * open, so the question survives all three.
    */
   async pendingLateReason(user: { userId?: unknown; schoolId?: unknown }) {
-    const today = normalizeDate(new Date());
+    const settings = await this.getSchoolSettings(user?.schoolId);
+    const today = schoolNow(settings?.timezone).date;
 
     const record = await this.teacherAttendanceModel
       .findOne({
@@ -266,7 +267,9 @@ export class TeacherAttendanceService {
     user: { userId?: unknown; schoolId?: unknown },
     dto: SubmitLateReasonDto,
   ) {
-    const date = normalizeDate(dto.date ?? new Date());
+    const date = dto.date
+      ? normalizeDate(dto.date)
+      : schoolNow((await this.getSchoolSettings(user?.schoolId))?.timezone).date;
 
     const record = await this.teacherAttendanceModel.findOne({
       teacherId: new Types.ObjectId(String(user.userId)),
@@ -286,7 +289,7 @@ export class TeacherAttendanceService {
   async checkIn(user: any, dto: CheckInTeacherAttendanceDto, req?: any) {
     const settings = await this.selfServiceSettings(user);
 
-    const today = normalizeDate(new Date());
+    const today = schoolNow(settings?.timezone).date;
 
     // Check if teacher already checked in today
     const existing = await this.teacherAttendanceModel.findOne({
@@ -377,11 +380,12 @@ export class TeacherAttendanceService {
     }
 
     const normDate = normalizeDate(dto.date);
+    const settings = await this.getSchoolSettings(user?.schoolId);
 
     // Attendance is a record of what happened, not a plan. Without this an
     // admin can pre-fill next month and the "who was absent" report silently
     // counts people who have not come to work yet.
-    if (normDate.getTime() > normalizeDate(new Date()).getTime()) {
+    if (normDate.getTime() > schoolNow(settings?.timezone).date.getTime()) {
       throw new BadRequestException('لا يمكن تسجيل حضور بتاريخ مستقبلي');
     }
 
@@ -394,7 +398,6 @@ export class TeacherAttendanceService {
       throw new ConflictException('تم تسجيل حضور هذا المعلم لهذا اليوم بالفعل');
     }
 
-    const settings = await this.getSchoolSettings(user.schoolId);
     const checkInAtDate = parseCheckInTime(dto.date, dto.checkInAt, settings?.timezone);
     const daySchedule = resolveDaySchedule(settings, normDate);
 
@@ -643,8 +646,6 @@ export class TeacherAttendanceService {
   }
 
   async findAbsent(dateStr?: string, user?: any) {
-    const targetDate = normalizeDate(dateStr || new Date());
-
     /*
      * Nobody is absent on a day the school does not work.
      *
@@ -653,6 +654,9 @@ export class TeacherAttendanceService {
      * to ignore or act on wrongly.
      */
     const settings = await this.getSchoolSettings(user?.schoolId);
+    const targetDate = dateStr
+      ? normalizeDate(dateStr)
+      : schoolNow(settings?.timezone).date;
     const daySchedule = resolveDaySchedule(settings, targetDate);
 
     if (!daySchedule.isWorkingDay) {
@@ -728,7 +732,7 @@ export class TeacherAttendanceService {
   async checkOut(user: any, dto: CheckOutTeacherAttendanceDto, req?: any) {
     const settings = await this.selfServiceSettings(user);
 
-    const today = normalizeDate(new Date());
+    const today = schoolNow(settings?.timezone).date;
     const record = await this.teacherAttendanceModel.findOne({
       teacherId: new Types.ObjectId(user.userId),
       date: today,
@@ -835,7 +839,7 @@ export class TeacherAttendanceService {
   async returnFromLeave(user: any, dto: CheckOutTeacherAttendanceDto, req?: any) {
     const settings = await this.selfServiceSettings(user);
 
-    const today = normalizeDate(new Date());
+    const today = schoolNow(settings?.timezone).date;
     // «تسجيل العودة» is for a استئذان, never a planned full-day absence.
     const leave = await this.leaveRequestModel.findOne({
       teacherId: new Types.ObjectId(String(user.userId)),

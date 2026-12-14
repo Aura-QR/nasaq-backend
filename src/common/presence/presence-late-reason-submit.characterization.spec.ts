@@ -270,7 +270,7 @@ describe('Late-reason submission and pending prompt compatibility', () => {
   });
 
   describe('teacher vs staff differences', () => {
-    it('00:00–03:00 Riyadh: teacher uses UTC day, staff uses school calendar day', async () => {
+    it('00:00–03:00 Riyadh: both teacher and staff use the school calendar day (FIX-1)', async () => {
       // 2026-09-30T22:30:00.000Z is 2026-10-01T01:30:00+03:00 (next day in Riyadh).
       jest.setSystemTime(new Date('2026-09-30T22:30:00.000Z'));
 
@@ -279,9 +279,9 @@ describe('Late-reason submission and pending prompt compatibility', () => {
       });
       const teacherPendingRes = await teacherPending.pending();
       expect((teacherPending.query() as { date: { $lte: Date } }).date.$lte.toISOString()).toBe(
-        '2026-09-30T00:00:00.000Z',
+        '2026-10-01T00:00:00.000Z',
       );
-      expect(teacherPendingRes.data).toMatchObject({ date: '2026-09-30', isToday: true });
+      expect(teacherPendingRes.data).toMatchObject({ date: '2026-09-30', isToday: false });
 
       const staffPending = build('staff', {
         record: { date: new Date('2026-09-30T00:00:00.000Z') },
@@ -295,7 +295,7 @@ describe('Late-reason submission and pending prompt compatibility', () => {
       const teacherSubmit = build('teacher');
       await teacherSubmit.submit({ reason: 'ازدحام' });
       expect((teacherSubmit.query() as { date: Date }).date.toISOString()).toBe(
-        '2026-09-30T00:00:00.000Z',
+        '2026-10-01T00:00:00.000Z',
       );
 
       const staffSubmit = build('staff');
