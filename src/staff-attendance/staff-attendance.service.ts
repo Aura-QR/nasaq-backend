@@ -39,7 +39,6 @@ import {
   checkSite,
   earlyLeaveApproval,
   lateReasonRequired,
-  lateReasonWindowStart,
   leaveReturnedNotification,
   leaveReturnStamp,
   locationCheckIn,
@@ -50,6 +49,11 @@ import {
   reopenedCheckOut,
   workMinutesBetween,
 } from '../common/presence/presence-clock.util';
+import {
+  pendingLateReasonFilter,
+  pendingLateReasonResult,
+  submitLateReasonRecord,
+} from '../common/presence/presence-late-reason.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PermissionsService } from '../permissions/permissions.service';
 import { adminsWhoCanRead } from '../notifications/admin-audience';
@@ -592,43 +596,28 @@ export class StaffAttendanceService {
   }
 
   /** Today's lateness, if this person has one nobody has explained. */
-  async pendingLateReason(user: any) {
+  async pendingLateReason(user: { userId?: unknown; schoolId?: unknown }) {
     const settings = await this.settings(user);
     const today = this.date(staffCalendarDate(new Date(), settings.timezone));
-    // The last week, newest first, as for teachers: a lateness opened the next
-    // day must still be answerable.
-    const since = lateReasonWindowStart(today);
 
     const record = await this.records
       .findOne({
         ...this.scope(user),
         staffId: this.objectId(String(user.userId)),
-        date: { $gte: since, $lte: today },
-        lateMinutes: { $gt: 0 },
-        lateReason: null,
+        ...pendingLateReasonFilter(today),
       })
       .sort({ date: -1 })
       .lean()
       .exec();
 
-    if (!record) return { status: true, data: { pending: false } };
-
-    const recordDate = new Date((record as any).date);
-    return {
-      status: true,
-      data: {
-        pending: true,
-        attendanceId: String((record as any)._id),
-        date: recordDate.toISOString().slice(0, 10),
-        isToday: recordDate.getTime() === today.getTime(),
-        lateMinutes: (record as any).lateMinutes,
-        checkInAt: (record as any).checkInAt,
-      },
-    };
+    return pendingLateReasonResult('staff', today, record);
   }
 
   /** Written once. A second account of the same day rewrites history. */
-  async submitLateReason(user: any, dto: SubmitStaffLateReasonDto) {
+  async submitLateReason(
+    user: { userId?: unknown; schoolId?: unknown },
+    dto: SubmitStaffLateReasonDto,
+  ) {
     const settings = await this.settings(user);
     const date = dto.date
       ? this.date(dto.date)
@@ -640,67 +629,18 @@ export class StaffAttendanceService {
       date,
     });
 
-    if (!record) {
-      throw new NotFoundException('لا يوجد سجل حضور لك في هذا التاريخ');
-    }
-    if (!record.lateMinutes || record.lateMinutes <= 0) {
-      throw new BadRequestException('لا يوجد تأخير مسجل في هذا اليوم');
-    }
-    if (record.lateReason) {
-      throw new ConflictException('تم إرسال سبب التأخير لهذا اليوم بالفعل');
-    }
-
-    const reason = dto.reason.trim();
-    record.lateReason = reason;
-    record.lateReasonAt = new Date();
-    // Waiting on the school from the moment it is written, so it lands in the
-    // review list rather than in a field nobody rules on.
-    record.lateReasonStatus = 'pending';
-    await record.save();
-
-    const dateLabel = date.toISOString().slice(0, 10);
-    const personName = record.name || 'الموظف';
-
-    // Never let a failed notice undo a saved explanation.
-    try {
-      const admins = await this.adminIds(user.schoolId, user.userId);
-      await Promise.all(
-        admins.map((recipientId) =>
-          this.notifications.notify({
-            recipientId,
-            type: 'staff_late_reason_submitted',
-            title: `سبب تأخير ${personName}`,
-            body: `${dateLabel} · تأخر ${record.lateMinutes} دقيقة — ${reason}`,
-            data: {
-              attendanceId: String(record._id),
-              staffId: String(record.staffId),
-              staffName: personName,
-              role: record.role,
-              date: dateLabel,
-              lateMinutes: record.lateMinutes,
-              reason,
-              hasReason: true,
-            },
-          }),
-        ),
-      );
-    } catch (error: any) {
-      this.logger.error(
-        `Could not announce staff late reason ${record._id}: ${error?.message}`,
-      );
-    }
-
-    return {
-      status: true,
-      message: 'تم إرسال سبب التأخير إلى إدارة المدرسة',
-      data: {
-        attendanceId: String(record._id),
-        date: dateLabel,
-        lateMinutes: record.lateMinutes,
-        lateReason: record.lateReason,
-        lateReasonAt: record.lateReasonAt,
+    return submitLateReasonRecord({
+      personType: 'staff',
+      date,
+      reason: dto.reason,
+      record,
+      loadAdminIds: () => this.adminIds(user.schoolId, user.userId),
+      notify: (input) => this.notifications.notify(input),
+      onNoticeError: (id, error) => {
+        const message = error instanceof Error ? error.message : String(error ?? '');
+        this.logger.error(`Could not announce staff late reason ${String(id)}: ${message}`);
       },
-    };
+    });
   }
 
   /**

@@ -78,7 +78,6 @@ import {
   isOffSite,
   LATE_REASON_LOOKBACK_DAYS,
   lateReasonRequired,
-  lateReasonWindowStart,
   leaveReturnedNotification,
   leaveReturnStamp,
   locationCheckIn,
@@ -89,6 +88,11 @@ import {
   reopenedCheckOut,
   workMinutesBetween,
 } from '../common/presence/presence-clock.util';
+import {
+  pendingLateReasonFilter,
+  pendingLateReasonResult,
+  submitLateReasonRecord,
+} from '../common/presence/presence-late-reason.util';
 
 // Preserve existing imports from this service for callers and tests.
 export * from '../attendance/attendance.utils';
@@ -236,39 +240,19 @@ export class TeacherAttendanceService {
    * an administrator would never be asked. This is what the client checks on
    * open, so the question survives all three.
    */
-  async pendingLateReason(user: any) {
+  async pendingLateReason(user: { userId?: unknown; schoolId?: unknown }) {
     const today = normalizeDate(new Date());
-    // The last week, newest first, not today alone: a teacher late on Monday
-    // who opens the notice on Tuesday found nothing to answer, because on
-    // Tuesday she was on time.
-    const since = lateReasonWindowStart(today);
 
     const record = await this.teacherAttendanceModel
       .findOne({
         teacherId: new Types.ObjectId(String(user.userId)),
-        date: { $gte: since, $lte: today },
-        lateMinutes: { $gt: 0 },
-        lateReason: null,
+        ...pendingLateReasonFilter(today),
       })
       .sort({ date: -1 })
       .lean()
       .exec();
 
-    if (!record) {
-      return { status: true, data: { pending: false } };
-    }
-
-    return {
-      status: true,
-      data: {
-        pending: true,
-        attendanceId: String((record as any)._id),
-        date: normalizeDate((record as any).date).toISOString().slice(0, 10),
-        isToday: normalizeDate((record as any).date).getTime() === today.getTime(),
-        lateMinutes: (record as any).lateMinutes,
-        checkInAt: (record as any).checkInAt,
-      },
-    };
+    return pendingLateReasonResult('teacher', today, record);
   }
 
   /**
@@ -278,7 +262,10 @@ export class TeacherAttendanceService {
    * is a reason the director cannot rely on. A correction is a conversation,
    * not an edit.
    */
-  async submitLateReason(user: any, dto: SubmitLateReasonDto) {
+  async submitLateReason(
+    user: { userId?: unknown; schoolId?: unknown },
+    dto: SubmitLateReasonDto,
+  ) {
     const date = normalizeDate(dto.date ?? new Date());
 
     const record = await this.teacherAttendanceModel.findOne({
@@ -286,61 +273,14 @@ export class TeacherAttendanceService {
       date,
     });
 
-    if (!record) {
-      throw new NotFoundException('لا يوجد سجل حضور لك في هذا التاريخ');
-    }
-
-    if (!record.lateMinutes || record.lateMinutes <= 0) {
-      throw new BadRequestException('لا يوجد تأخير مسجل في هذا اليوم');
-    }
-
-    if (record.lateReason) {
-      throw new ConflictException('تم إرسال سبب التأخير لهذا اليوم بالفعل');
-    }
-
-    const reason = dto.reason.trim();
-    record.lateReason = reason;
-    record.lateReasonAt = new Date();
-    // Waiting on the school from the moment it is written, so it lands in the
-    // review list rather than sitting in a field nobody rules on.
-    record.lateReasonStatus = 'pending';
-    await record.save();
-
-    const dateLabel = date.toISOString().slice(0, 10);
-    const teacherName = record.name || 'المعلم';
-    const admins = await this.schoolAdminIds(user.schoolId);
-
-    await Promise.all(
-      admins.map((recipientId) =>
-        this.notifications.notify({
-          recipientId,
-          type: 'late_reason_submitted',
-          title: `سبب تأخير ${teacherName}`,
-          body: `${dateLabel} · تأخر ${record.lateMinutes} دقيقة — ${reason}`,
-          data: {
-            attendanceId: String(record._id),
-            teacherId: String(record.teacherId),
-            teacherName,
-            date: dateLabel,
-            lateMinutes: record.lateMinutes,
-            reason,
-            hasReason: true,
-          },
-        }),
-      ),
-    );
-
-    return {
-      status: true,
-      message: 'تم إرسال سبب التأخير إلى إدارة المدرسة',
-      data: {
-        attendanceId: String(record._id),
-        date: dateLabel,
-        lateMinutes: record.lateMinutes,
-        lateReason: record.lateReason,
-        lateReasonAt: record.lateReasonAt,
-      },
-    };
+    return submitLateReasonRecord({
+      personType: 'teacher',
+      date,
+      reason: dto.reason,
+      record,
+      loadAdminIds: () => this.schoolAdminIds(user.schoolId),
+      notify: (input) => this.notifications.notify(input),
+    });
   }
 
   async checkIn(user: any, dto: CheckInTeacherAttendanceDto, req?: any) {
