@@ -1,4 +1,9 @@
 import {
+  buildPresencePeriod,
+  presenceAbsences,
+  presentDayLabels,
+} from '../common/presence/presence-summary.util';
+import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -18,13 +23,11 @@ import { PermissionsService } from '../permissions/permissions.service';
 import { adminsWhoCanRead } from '../notifications/admin-audience';
 import { TeacherAbsenceExcuseService } from './teacher-absence-excuse.service';
 import {
-  countableDay,
   dayLabel,
   schoolDayHasEnded,
   schoolNow,
-  weekdayOf,
   worksOn,
-} from './teacher-presence.util';
+} from '../common/presence/presence-calendar.util';
 import {
   absenceRateOf,
   byWeekday,
@@ -34,7 +37,7 @@ import {
   pooledRates,
   rateOf,
   rowRates,
-} from './attendance-rates.util';
+} from '../common/presence/presence-rates.util';
 import { currentScope, pickCurrentTerm } from '../terms/current-scope.util';
 import { EARLY_LEAVE_ONLY, LeaveRequest } from '../duty/schemas/leave-request.schema';
 import { approvedEarlyLeaveKeys, earlyLeaveKey } from './early-leave-approval.util';
@@ -58,7 +61,6 @@ import {
   computeLateMinutes,
   computeEarlyLeaveMinutes,
   resolveDaySchedule,
-  workingDatesBetween,
   extractClientIp,
 } from '../attendance/attendance.utils';
 import { normalizeDate } from '../common/utils/calendar-day.util';
@@ -1276,21 +1278,14 @@ export class TeacherAttendanceService {
      * moment the teacher is first asked about it.
      */
     const now = opts.now ?? new Date();
-    const clock = schoolNow(settings?.timezone, now);
-    const isCountable = countableDay(settings, now);
-    const scheduledDates = workingDatesBetween(
+    const period = buildPresencePeriod(
+      'teacher',
       settings,
       normalizeDate(query.dateFrom),
       normalizeDate(query.dateTo),
+      { now },
     );
-    const workingDates = scheduledDates.filter((d) => isCountable(dayLabel(d)));
-    // Working days dropped above: a record on one of them (today's check-in)
-    // must not count against the days that remain.
-    const notYetCounted = new Set(
-      scheduledDates.filter((d) => !isCountable(dayLabel(d))).map(dayLabel),
-    );
-    const todayInProgress = notYetCounted.has(clock.label);
-    const workingDays = workingDates.length;
+    const { workingDates, workingDays, todayInProgress } = period;
 
     const teacherFilter: any = { isActive: true };
     if (query.teacherId) {
@@ -1385,8 +1380,6 @@ export class TeacherAttendanceService {
 
     const limit = teacherAbsenceLimitOf(settings);
     const activeIds = new Set((activeTeachers as any[]).map((t) => String(t._id)));
-    const labelsOf = (dates: any[] | undefined) =>
-      new Set((dates ?? []).filter(Boolean).map((d: any) => dayLabel(new Date(d))));
 
     // overview.daily, filled from the same sets as the rows below: no query
     // per day, and Σpresent / Σexpected comes out equal to the pooled rate.
@@ -1411,9 +1404,18 @@ export class TeacherAttendanceService {
     const counted: any[] = [];
 
     for (const row of rows as any[]) {
-      const present = labelsOf(row.presentDates);
-      // Today's check-in, while today is not yet part of the period.
-      const presentNotYetCounted = [...present].filter((k) => notYetCounted.has(k)).length;
+      const ownDays = workDaysByTeacher.get(String(row.teacherId));
+      const accepted = excusedDates.get(String(row.teacherId)) ?? new Set<string>();
+      const {
+        present,
+        expected,
+        workingDays: personWorkingDays,
+        daysAbsent,
+        absentDates,
+      } = presenceAbsences(period, row, {
+        workDays: ownDays,
+        excusedDates: accepted,
+      });
 
       // Never negative: a school that shortened its week mid-period can leave
       // more attended days on file than the current schedule has working days,
@@ -1422,30 +1424,9 @@ export class TeacherAttendanceService {
       // them: the minutes are the clock; these say whether it was allowed.
       Object.assign(row, splitEarlyLeave(row.teacherId, row.earlyDays, approvedEarly));
 
-      row.workingDays = workingDays;
-      row.daysAbsent = Math.max(
-        0,
-        workingDays - Math.max(0, (row.daysPresentOnWorkingDays ?? 0) - presentNotYetCounted),
-      );
-
-      // A teacher who works fewer days than the school is measured against
-      // her own days: the school days that fall on her weekdays, and of
-      // those, the ones with no record.
-      const ownDays = workDaysByTeacher.get(String(row.teacherId));
-      const expected = ownDays
-        ? workingDates.filter((d) => ownDays.includes(weekdayOf(d)))
-        : workingDates;
-      if (ownDays) {
-        row.workingDays = expected.length;
-        row.daysAbsent = expected.filter((d) => !present.has(dayLabel(d))).length;
-      }
-      // Which days, not only how many: «3 days absent» cannot be checked or
-      // followed up without them. Each says whether the school accepted an
-      // excuse for it.
-      const accepted = excusedDates.get(String(row.teacherId)) ?? new Set<string>();
-      row.absentDates = expected
-        .filter((d) => !present.has(dayLabel(d)))
-        .map((d) => ({ date: dayLabel(d), excused: accepted.has(dayLabel(d)) }));
+      row.workingDays = personWorkingDays;
+      row.daysAbsent = daysAbsent;
+      row.absentDates = absentDates;
 
       // Capped at daysAbsent: an excuse filed for a day she turned out to
       // have attended must not make the explained count exceed the absences.
@@ -1460,8 +1441,8 @@ export class TeacherAttendanceService {
 
       if (!row.teacherDeleted && activeIds.has(String(row.teacherId))) {
         counted.push(row);
-        const late = labelsOf(row.lateDates);
-        const untracked = labelsOf(row.untrackedDates);
+        const late = presentDayLabels('teacher', row.lateDates);
+        const untracked = presentDayLabels('teacher', row.untrackedDates);
         for (const d of expected) {
           const key = dayLabel(d);
           const day = daily.get(key);

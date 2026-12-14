@@ -1,4 +1,10 @@
 import {
+  buildPresencePeriod,
+  presenceAbsences,
+  presenceDateLabel,
+  presenceDatesFor,
+} from '../common/presence/presence-summary.util';
+import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -18,7 +24,6 @@ import {
   computeLateMinutes,
   extractClientIp,
   resolveDaySchedule,
-  workingDatesBetween,
 } from '../attendance/attendance.utils';
 import { normalizeDate } from '../common/utils/calendar-day.util';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -1286,26 +1291,22 @@ export class StaffAttendanceService {
      * report had.
      */
     const settings = await this.settings(user);
-    const schoolDates = workingDatesBetween(
+    const period = buildPresencePeriod(
+      'staff',
       settings,
       normalizeDate(query.dateFrom),
       normalizeDate(query.dateTo),
     );
-    const workingDays = schoolDates.length;
-    // Somebody on hours of their own is measured against their own week.
+    const { workingDays } = period;
     const hours = await this.ownSchedules(user);
-    const workingDatesOf = (staffId: any): Date[] => {
+    const workingDatesOf = (staffId: unknown): Date[] => {
       const own = hours.get(String(staffId));
-      return own
-        ? workingDatesBetween(
-            settingsForStaff(settings, own),
-            normalizeDate(query.dateFrom),
-            normalizeDate(query.dateTo),
-          )
-        : schoolDates;
+      return presenceDatesFor(
+        period,
+        own ? settingsForStaff(settings, own) : undefined,
+      );
     };
-    const workingDaysOf = (staffId: any) => workingDatesOf(staffId).length;
-    const label = (d: Date) => normalizeDate(d).toISOString().slice(0, 10);
+    const label = (date: Date) => presenceDateLabel('staff', date);
 
     const directory = await this.listStaff(user, {
       role: (query as any).role,
@@ -1370,18 +1371,15 @@ export class StaffAttendanceService {
       // Never negative: a school that shortened its week mid-period can leave
       // more attended days on file than the schedule now has working days,
       // and "-2 days absent" is a number nobody can act on.
-      row.workingDays = workingDaysOf(row.staffId);
-      row.daysAbsent = Math.max(
-        0,
-        row.workingDays - (row.daysPresentOnWorkingDays ?? 0),
-      );
-      // Which days, not only how many — each marked when an excuse was
-      // accepted. The same as the teacher report.
-      const present = new Set((row.presentDates ?? []).map((d: Date) => label(d)));
       const accepted = excusedDates.get(String(row.staffId)) ?? new Set<string>();
-      row.absentDates = workingDatesOf(row.staffId)
-        .filter((d) => !present.has(label(d)))
-        .map((d) => ({ date: label(d), excused: accepted.has(label(d)) }));
+      const { workingDays: personWorkingDays, daysAbsent, absentDates } =
+        presenceAbsences(period, row, {
+          expectedDates: workingDatesOf(row.staffId),
+          excusedDates: accepted,
+        });
+      row.workingDays = personWorkingDays;
+      row.daysAbsent = daysAbsent;
+      row.absentDates = absentDates;
       delete row.presentDates;
     }
 

@@ -55,11 +55,11 @@ explicitly set to local test databases.
 
 | Check | Baseline | After |
 | --- | --- | --- |
-| `npm test -- --runInBand` | 125 suites, 1,792 tests passed | Pending |
-| `npx tsc --noEmit -p tsconfig.json` | Passed | Passed during focused verification; final check pending |
-| `npm run build` | Passed | Pending |
+| `npm test -- --runInBand` | 125 suites, 1,792 tests passed | 125 suites, 1,796 tests passed |
+| `npx tsc --noEmit -p tsconfig.json` | Passed | Passed |
+| `npm run build` | Passed | Passed |
 | Timetable and stage-capacity suites, including new cases | 2 suites, 96 tests passed on original service | 2 suites, 96 tests passed |
-| Production build excludes `dist/scripts` | Already implemented by BE-2 | Pending |
+| Production build excludes `dist/scripts` | Already implemented by BE-2 | Confirmed absent |
 
 Screenshots: not applicable to this backend refactor.
 
