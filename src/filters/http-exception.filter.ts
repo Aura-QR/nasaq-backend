@@ -19,6 +19,9 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     // when the thrower supplied it, so no existing error response changes shape.
     // Used by teacher check-in so a 409 can still carry the existing record.
     let data: unknown;
+    // Machine-readable reason, e.g. SCHOOL_EXPIRED, for a client that shows a
+    // different screen per case. Same rule as data: only when supplied.
+    let code: string | undefined;
 
     if (exception instanceof HttpException) {
       status = exception.getStatus();
@@ -35,6 +38,10 @@ export class GlobalExceptionFilter implements ExceptionFilter {
 
         if (exceptionResponse['data'] !== undefined) {
           data = exceptionResponse['data'];
+        }
+
+        if (typeof exceptionResponse['code'] === 'string') {
+          code = exceptionResponse['code'];
         }
       } else {
         message = exceptionResponse as string;
@@ -59,6 +66,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       status: false,
       message: message,
       statusCode: status,
+      ...(code !== undefined ? { code } : {}),
       ...(data !== undefined ? { data } : {}),
     });
   }

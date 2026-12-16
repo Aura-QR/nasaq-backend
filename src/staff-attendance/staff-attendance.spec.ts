@@ -131,7 +131,6 @@ describe('Staff attendance HTTP integration (isolated local MongoDB)', () => {
               null,
               conn,
               null,
-              null,
             ),
         },
       ],

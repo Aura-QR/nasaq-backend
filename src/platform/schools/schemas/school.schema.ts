@@ -1,5 +1,10 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document, Types } from 'mongoose';
+import {
+  SUBSCRIPTION_ACTIONS,
+  SUBSCRIPTION_STATUSES,
+  SubscriptionAction,
+} from '../school-subscription.util';
 
 export const WEEKDAYS = [
   'sunday',
@@ -168,6 +173,45 @@ export class SchoolSettings {
 
 const SchoolSettingsSchema = SchemaFactory.createForClass(SchoolSettings);
 
+/**
+ * One step in a school's subscription — registered, approved, renewed,
+ * suspended, expired… Appended, never edited: it is the answer to "who let
+ * this school in, until when, and for how much".
+ */
+@Schema({ _id: false })
+export class SubscriptionEvent {
+  @Prop({ required: true, enum: [...SUBSCRIPTION_ACTIONS] })
+  action: SubscriptionAction;
+
+  @Prop({ type: Date, required: true })
+  at: Date;
+
+  /** The platform admin who did it; null when the system did (register, expiry). */
+  @Prop({ type: Types.ObjectId, ref: 'PlatformAdmin', default: null })
+  by: Types.ObjectId | null;
+
+  /** The status the school was left in. */
+  @Prop({ required: true })
+  status: string;
+
+  @Prop()
+  plan?: string;
+
+  @Prop({ type: Date, default: undefined })
+  endsAt?: Date | null;
+
+  @Prop({ type: Number, default: undefined })
+  amount?: number | null;
+
+  @Prop()
+  currency?: string;
+
+  @Prop({ trim: true })
+  note?: string;
+}
+
+const SubscriptionEventSchema = SchemaFactory.createForClass(SubscriptionEvent);
+
 @Schema({ timestamps: true })
 export class School extends Document {
   @Prop({ required: true })
@@ -197,15 +241,53 @@ export class School extends Document {
   @Prop({ default: 'trial' })
   subscriptionPlan: string;
 
+  /**
+   * See school-subscription.util.ts. isActive follows it — true only for
+   * trialing and active — and the two are only ever written together, through
+   * statusPatch().
+   */
   @Prop({
     required: true,
-    enum: ['trialing', 'active', 'past_due', 'suspended', 'cancelled'],
+    enum: [...SUBSCRIPTION_STATUSES],
     default: 'trialing',
   })
   subscriptionStatus: string;
 
   @Prop({ default: true })
   isActive: boolean;
+
+  /**
+   * Last moment the school may be used: 23:59:59.999 Riyadh on the day the
+   * super admin picked. null = never expires, which is every school that
+   * existed before subscriptions did.
+   */
+  @Prop({ type: Date, default: null })
+  subscriptionEndsAt: Date | null;
+
+  @Prop({ type: Date, default: null })
+  subscriptionStartedAt: Date | null;
+
+  /** Who filled in the sign-up form. */
+  @Prop({ trim: true })
+  contactName?: string;
+
+  @Prop({ type: Number, default: null })
+  expectedStudents?: number | null;
+
+  /** Free text from the sign-up form. */
+  @Prop({ trim: true, maxlength: 1000 })
+  requestMessage?: string;
+
+  /** Internal, super admin only. Never shown to the school. */
+  @Prop({ trim: true, maxlength: 4000, default: '' })
+  adminNotes: string;
+
+  /** The reason given for the last rejection or suspension. */
+  @Prop({ trim: true, default: '' })
+  statusReason: string;
+
+  @Prop({ type: [SubscriptionEventSchema], default: [] })
+  subscriptionHistory: SubscriptionEvent[];
 
   @Prop({ type: Types.ObjectId, ref: 'Admin' })
   ownerId?: Types.ObjectId;
@@ -217,3 +299,7 @@ export class School extends Document {
 export const SchoolSchema = SchemaFactory.createForClass(School);
 // Ensure slug has index
 SchoolSchema.index({ slug: 1 }, { unique: true });
+// The platform list: tabs by status, newest first.
+SchoolSchema.index({ subscriptionStatus: 1, createdAt: -1 });
+// The hourly expiry job and the "expiring soon" tab.
+SchoolSchema.index({ subscriptionEndsAt: 1 });

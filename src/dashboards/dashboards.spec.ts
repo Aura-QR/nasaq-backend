@@ -322,4 +322,25 @@ describe('Dashboards Service Integration', () => {
     const superAdminDash = await service.getSuperAdminDashboard();
     expect(superAdminDash.platform.totalSchools).toBeGreaterThanOrEqual(0);
   });
+
+  it('counts pending sign-up requests and live schools ending within 30 days', async () => {
+    const day = 86_400_000;
+    const base = { email: 'x@example.invalid', settings: {} };
+    const created = await schoolModel.create([
+      { ...base, name: 'p1', slug: 'dash-pending-1', subscriptionStatus: 'pending', isActive: false },
+      { ...base, name: 'p2', slug: 'dash-pending-2', subscriptionStatus: 'pending', isActive: false },
+      { ...base, name: 's', slug: 'dash-soon', subscriptionStatus: 'active', subscriptionEndsAt: new Date(Date.now() + 5 * day) },
+      { ...base, name: 'l', slug: 'dash-later', subscriptionStatus: 'active', subscriptionEndsAt: new Date(Date.now() + 60 * day) },
+      { ...base, name: 'o', slug: 'dash-off', subscriptionStatus: 'suspended', isActive: false, subscriptionEndsAt: new Date(Date.now() + 5 * day) },
+    ]);
+    try {
+      const { platform } = await service.getSuperAdminDashboard();
+      expect(platform.pendingRequests).toBe(2);
+      expect(platform.expiringSoon).toBe(1);
+    } finally {
+      await schoolModel
+        .deleteMany({ _id: { $in: created.map((s: any) => s._id) } })
+        .setOptions({ skipTenantScope: true });
+    }
+  });
 });

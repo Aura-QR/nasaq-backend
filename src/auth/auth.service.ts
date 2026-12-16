@@ -11,6 +11,7 @@ import { Admin } from 'src/admin/schemas/admin.schema';
 import { Student } from 'src/students/schemas/student.schema';
 import { Teacher } from 'src/teachers/schemas/teacher.schema';
 import { School } from 'src/platform/schools/schemas/school.schema';
+import { expireSchool, schoolAccessBlock } from 'src/platform/schools/school-subscription.util';
 import { LoginUserDto } from './dto/user.login.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
@@ -172,8 +173,16 @@ export class AuthService {
             if (!school) {
                 throw new UnauthorizedException('المدرسة التابع لها هذا الحساب غير موجودة');
             }
-            if (!school.isActive) {
-                throw new UnauthorizedException('المدرسة معطلة حالياً، يرجى مراجعة الإدارة');
+            // Pending, expired, suspended or rejected — each with its own
+            // message and a code the web picks its screen by. A school still
+            // marked live past its end date is expired now, not at the next
+            // cron run. Checked before the password, as it always was.
+            const block = schoolAccessBlock(school);
+            if (block) {
+                if (block.expire) {
+                    await expireSchool(this.schoolModel, school._id as any).catch(() => undefined);
+                }
+                throw new UnauthorizedException({ code: block.code, message: block.message });
             }
         }
 

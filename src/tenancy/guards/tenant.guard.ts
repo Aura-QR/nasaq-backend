@@ -4,6 +4,9 @@ import { InjectConnection } from '@nestjs/mongoose';
 import { Connection } from 'mongoose';
 import { PLATFORM_ONLY_KEY } from '../decorators/platform-only.decorator';
 import { IS_PUBLIC_KEY } from 'src/auth/decorators/public.decorator';
+// The helpers, not SchoolsService: this guard runs in every module, and
+// SchoolsService exists only in PlatformModule.
+import { expireSchool, schoolAccessBlock } from 'src/platform/schools/school-subscription.util';
 
 @Injectable()
 export class TenantGuard implements CanActivate {
@@ -64,8 +67,16 @@ export class TenantGuard implements CanActivate {
         if (!school) {
           throw new ForbiddenException('School not found');
         }
-        if (!school.isActive) {
-          throw new ForbiddenException('School is suspended');
+        // Same codes and messages as login, so a user already signed in
+        // when the school is suspended or runs out sees the same screen.
+        // A school past its end date is expired here and now; the hourly
+        // job would get to it later anyway.
+        const block = schoolAccessBlock(school);
+        if (block) {
+          if (block.expire) {
+            await expireSchool(SchoolModel, school._id).catch(() => undefined);
+          }
+          throw new ForbiddenException({ code: block.code, message: block.message });
         }
       } catch (err: any) {
         // If Model hasn't been registered yet (e.g., during initialization/boot), skip or handle

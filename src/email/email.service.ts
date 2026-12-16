@@ -133,6 +133,69 @@ export class EmailService implements OnModuleInit {
     });
   }
 
+  /**
+   * Tells the platform team a school has asked to join. Every value but the
+   * id comes from a public form, so all of it is escaped before it goes into
+   * the HTML.
+   */
+  async sendNewSchoolRequest(
+    to: string,
+    school: {
+      id: string;
+      name: string;
+      contactName?: string | null;
+      phone?: string | null;
+      email?: string | null;
+      city?: string | null;
+      expectedStudents?: number | null;
+      requestMessage?: string | null;
+    },
+  ): Promise<void> {
+    const link = `https://nasaqedu.org/platform/schools/${encodeURIComponent(school.id)}`;
+    const row = (label: string, value: unknown) => `
+            <tr>
+              <td style="padding: 8px 12px; color: #6b7280; white-space: nowrap; vertical-align: top;">${label}</td>
+              <td style="padding: 8px 12px; color: #111827;">${
+                value === undefined || value === null || value === ''
+                  ? '—'
+                  : escapeHtml(String(value)).replace(/\r?\n/g, '<br />')
+              }</td>
+            </tr>`;
+
+    await this.send({
+      to,
+      subject: `طلب اشتراك جديد — ${school.name.replace(/[\r\n]+/g, ' ')}`,
+      html: `
+        <div style="font-family: Arial, sans-serif; direction: rtl; text-align: right; background-color: #f4f4f8; padding: 32px;">
+          <div style="max-width: 560px; margin: 0 auto; background: #ffffff; border-radius: 12px; padding: 32px;">
+            <h2 style="color: #1a1a2e; margin-top: 0;">طلب اشتراك جديد</h2>
+            <p style="color: #374151; line-height: 1.7;">
+              وصل طلب اشتراك جديد عبر نموذج التسجيل، وهو بانتظار المراجعة. فيما يلي بيانات الطلب:
+            </p>
+            <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
+              ${row('اسم المدرسة', school.name)}
+              ${row('اسم مقدم الطلب', school.contactName)}
+              ${row('رقم الجوال', school.phone)}
+              ${row('البريد الإلكتروني', school.email)}
+              ${row('المدينة', school.city)}
+              ${row('العدد المتوقع للطلاب', school.expectedStudents)}
+              ${row('الرسالة', school.requestMessage)}
+            </table>
+            <p style="margin-top: 24px;">
+              <a href="${link}" style="background: #4338ca; color: #ffffff; padding: 10px 20px; border-radius: 8px; text-decoration: none;">
+                عرض الطلب في لوحة المنصة
+              </a>
+            </p>
+            <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 24px 0 16px;" />
+            <p style="color: #9ca3af; font-size: 12px; text-align: center; margin: 0;">
+              نظام نسق المدرسي — Nasaq School System
+            </p>
+          </div>
+        </div>
+      `,
+    });
+  }
+
   private async send(message: {
     to: string;
     subject: string;
@@ -179,4 +242,14 @@ export class EmailService implements OnModuleInit {
       throw new Error(`Resend ${response.status}: ${await response.text()}`);
     }
   }
+}
+
+/** For values from a public form going into an HTML email. */
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }

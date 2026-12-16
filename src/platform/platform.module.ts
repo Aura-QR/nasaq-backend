@@ -15,12 +15,15 @@ import { TenancyModule } from 'src/tenancy/tenancy.module';
 
 import { forwardRef } from '@nestjs/common';
 import { FinancialModule } from 'src/financial/financial.module';
+import { EmailModule } from 'src/email/email.module';
 
 @Module({
   imports: [
     ConfigModule.forFeature(jwtConfig),
     JwtModule.registerAsync(jwtConfig.asProvider()),
     TenancyModule,
+    // New sign-up requests are emailed to the platform team.
+    EmailModule,
     forwardRef(() => FinancialModule),
     MongooseModule.forFeature([
       { name: School.name, schema: SchoolSchema },

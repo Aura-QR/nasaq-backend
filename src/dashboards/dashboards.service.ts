@@ -2,6 +2,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { School } from 'src/platform/schools/schemas/school.schema';
+import { expiringFilter } from 'src/platform/schools/school-subscription.util';
 import { Student } from 'src/students/schemas/student.schema';
 import { Teacher } from 'src/teachers/schemas/teacher.schema';
 import { Subject } from '../subjects/schemas/subject.schema';
@@ -268,6 +269,8 @@ export class DashboardsService {
       totalStudents,
       totalTeachers,
       subscriptionsBreakdown,
+      pendingRequests,
+      expiringSoon,
     ] = await Promise.all([
       this.schoolModel.countDocuments().setOptions({ skipTenantScope: true }),
       this.schoolModel.countDocuments({ isActive: true }).setOptions({ skipTenantScope: true }),
@@ -277,6 +280,10 @@ export class DashboardsService {
       this.schoolModel.aggregate([
         { $group: { _id: '$subscriptionStatus', count: { $sum: 1 } } },
       ], { skipTenantScope: true }),
+      // Sign-up requests waiting for the platform team.
+      this.schoolModel.countDocuments({ subscriptionStatus: 'pending' }).setOptions({ skipTenantScope: true }),
+      // Live schools ending within 30 days — the same rule as the list's tab.
+      this.schoolModel.countDocuments(expiringFilter()).setOptions({ skipTenantScope: true }),
     ]);
 
     const subscriptions: Record<string, number> = {};
@@ -292,6 +299,8 @@ export class DashboardsService {
         totalPlatformStudents: totalStudents,
         totalPlatformTeachers: totalTeachers,
         subscriptions,
+        pendingRequests,
+        expiringSoon,
       },
     };
   }
