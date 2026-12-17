@@ -17,6 +17,9 @@ import { getPagination } from 'src/pagination/common/paginationUtils';
 import { PasswordUtil } from 'src/auth/utils/password.util';
 import { CredentialsDeliveryService } from 'src/messaging/credentials-delivery.service';
 
+/** What switching a teacher back on resets after «إنهاء الخدمة». */
+const RESUMED_SERVICE = { serviceEndedAt: null, replacedByTeacherId: null };
+
 @Injectable()
 export class TeachersService {
   constructor(
@@ -275,6 +278,13 @@ export class TeachersService {
 
     if (cleanUpdateData.password) {
       cleanUpdateData.password = await PasswordUtil.hash(cleanUpdateData.password);
+    }
+
+    // Switched back on after «إنهاء الخدمة»: she works here again, so the old
+    // end-of-service mark goes. Left behind, the web hid «إنهاء الخدمة» for
+    // her for good while she was teaching a full timetable.
+    if (cleanUpdateData.isActive === true && (teacher as any).serviceEndedAt) {
+      Object.assign(cleanUpdateData, RESUMED_SERVICE);
     }
 
     const updatedTeacher = await this.teacherModel
@@ -580,6 +590,10 @@ export class TeachersService {
     }
 
     teacher.isActive = !teacher.isActive;
+    // Same as update(): back at work clears the old «إنهاء الخدمة» mark.
+    if (teacher.isActive && (teacher as any).serviceEndedAt) {
+      teacher.set(RESUMED_SERVICE);
+    }
     await teacher.save();
 
     return {

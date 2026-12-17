@@ -187,6 +187,45 @@ describe('TeachersService — ending a teacher\'s service', () => {
     );
   });
 
+  // غالية (مواهب، ديسمبر ٢٠٢٦): ended on 2 Dec, switched back on, given 24
+  // lectures again — and «إنهاء الخدمة» stayed hidden because the old mark was
+  // still on her.
+  const fetchTeacher = (id: any) =>
+    teacherModel.findById(id).setOptions({ skipTenantScope: true }).lean();
+
+  it('switching her back on (toggle) clears the end-of-service mark, so her service can be ended again', async () => {
+    await inSchool(() => service.endService(String(leaving._id), String(replacement._id)));
+    await inSchool(() => service.toggleActive(String(leaving._id)));
+
+    const back = await fetchTeacher(leaving._id);
+    expect(back.isActive).toBe(true);
+    expect(back.serviceEndedAt).toBeNull();
+    expect(back.replacedByTeacherId).toBeNull();
+
+    await makeLecture(classA.insertedId, leaving._id, 'monday', 2);
+    await expect(
+      inSchool(() => service.endService(String(leaving._id), String(replacement._id))),
+    ).resolves.toMatchObject({ data: { movedLectures: 1 } });
+  });
+
+  it('switching her back on through the edit form clears the mark too', async () => {
+    await inSchool(() => service.endService(String(leaving._id)));
+    await inSchool(() => service.update(String(leaving._id), { isActive: true } as any));
+
+    const back = await fetchTeacher(leaving._id);
+    expect(back.isActive).toBe(true);
+    expect(back.serviceEndedAt).toBeNull();
+  });
+
+  it('an edit that does not switch her back on keeps the mark', async () => {
+    await inSchool(() => service.endService(String(leaving._id)));
+    await inSchool(() => service.update(String(leaving._id), { name: 'سمر أحمد' } as any));
+
+    const still = await fetchTeacher(leaving._id);
+    expect(still.isActive).toBe(false);
+    expect(still.serviceEndedAt).not.toBeNull();
+  });
+
   it('after ending her service, the teacher can be deleted', async () => {
     await makeLecture(classA.insertedId, leaving._id, 'sunday', 1);
     await inSchool(() => service.endService(String(leaving._id), String(replacement._id)));
