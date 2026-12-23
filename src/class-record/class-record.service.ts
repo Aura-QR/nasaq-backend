@@ -13,9 +13,16 @@ import { GradeRegisterService } from '../grade-register/grade-register.service';
 import { gradingSystemOf } from '../grade-register/grading-system.util';
 import { AbsenceDay, gradeFigures, overLimit, studentRow } from './class-record.util';
 import { dayKey } from '../common/utils/calendar-day.util';
+import { MAX_STATS_DAYS } from '../common/utils/stats-period.util';
 
 const ADMIN_ROLES = ['OWNER', 'SUPERVISOR', 'MANAGER', 'SUPER_ADMIN'];
-const MAX_DAYS = 120;
+/**
+ * Longest register one request may cover: a term fits, a whole year does not
+ * (the same line the statistics draw). It was 120, and a term of 19 Aug –
+ * 19 Dec is 122, so the screen refused its own default range.
+ */
+const MAX_DAYS = MAX_STATS_DAYS;
+const MS_DAY = 86400000;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
@@ -114,10 +121,15 @@ export class ClassRecordService {
     for (const d of [query.from, query.to]) {
       if (d && !DATE_RE.test(d)) throw new BadRequestException('صيغة التاريخ YYYY-MM-DD');
     }
-    const from = query.from ? new Date(`${query.from}T00:00:00.000Z`) : window.from;
     const to = query.to ? new Date(`${query.to}T00:00:00.000Z`) : window.to;
+    // The limit refuses a range someone asked for. Opening the screen asks for
+    // none, so a term longer than the limit shows its latest days instead.
+    const earliest = new Date(to.getTime() - MAX_DAYS * MS_DAY);
+    const from = query.from
+      ? new Date(`${query.from}T00:00:00.000Z`)
+      : window.from < earliest ? earliest : window.from;
     if (from > to) throw new BadRequestException('تاريخ البداية بعد تاريخ النهاية');
-    if ((to.getTime() - from.getTime()) / 86400000 > MAX_DAYS) {
+    if ((to.getTime() - from.getTime()) / MS_DAY > MAX_DAYS) {
       throw new BadRequestException(`أقصى مدة للسجل ${MAX_DAYS} يومًا`);
     }
     const { days, limit, students } = await this.rows(query.classId, settings, from, to);

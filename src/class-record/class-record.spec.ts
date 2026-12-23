@@ -136,6 +136,31 @@ describe('class record: from the database', () => {
     expect(l).toMatchObject({ countedDays: 2, attendanceRate: 100 });
   });
 
+  // مواهب, December 2026: the register stopped opening for every class the day
+  // the term passed 120 days, while the summary above it still worked.
+  const termOf = (startDate: Date, endDate: Date) =>
+    m.Term.collection.updateOne({ _id: termId }, { $set: { startDate, endDate } });
+  const utc = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
+
+  it('opens on a whole term of 122 days, and again when the same dates are sent back', async () => {
+    await termOf(utc('2025-08-19'), utc('2025-12-19'));
+    const res: any = await asSchool(() => service.attendanceRegister({ classId: String(classId) }, owner));
+    expect(res.data).toMatchObject({ from: '2025-08-19', to: '2025-12-19' });
+    // «تحديث» sends the dates the page was given.
+    await expect(
+      asSchool(() => service.attendanceRegister({ classId: String(classId), from: res.data.from, to: res.data.to }, owner)),
+    ).resolves.toBeDefined();
+  });
+
+  it('a term past the limit opens on its latest days; a range asked for past it is refused', async () => {
+    await termOf(utc('2025-01-01'), utc('2025-12-31'));
+    const res: any = await asSchool(() => service.attendanceRegister({ classId: String(classId) }, owner));
+    expect(res.data).toMatchObject({ from: '2025-06-14', to: '2025-12-31' });
+    await expect(
+      asSchool(() => service.attendanceRegister({ classId: String(classId), from: '2025-01-01', to: '2025-12-31' }, owner)),
+    ).rejects.toThrow('أقصى مدة للسجل 200 يومًا');
+  });
+
   it('a teacher reads only a class she teaches', async () => {
     const teacher = { role: 'TEACHER', userId: String(teacherId), schoolId: String(schoolId) };
     await expect(asSchool(() => service.attendanceRegister({ classId: String(classId) }, teacher))).resolves.toBeDefined();
