@@ -64,7 +64,8 @@ class Tally {
  *
  * Computed live from what teachers already record: daily tracking (the 40
  * for performance and interaction), quizzes paper and electronic (written
- * assessments), the final (electronic, or typed for a paper one). Approval
+ * assessments), the final (electronic, or typed for a paper one). Any part
+ * may be typed for a student instead, and the typed mark wins. Approval
  * freezes the rows; promotion and the student read the frozen rows.
  */
 @Injectable()
@@ -152,6 +153,8 @@ export class GradeRegisterService {
    *   paper whose window closed unsat counts 0; one still open is not counted.
    * - Tasks: electronic assignments and activities, and projects, the same way.
    * - Final: a typed mark wins; else the electronic final, scaled to 40.
+   * - The first two parts may be typed too, and win the same way. The
+   *   calculated mark is still returned beside the typed one.
    */
   private async computeRows(klass: any, offering: any, type: AssessmentType, sheet: any) {
     const classId = oid(klass._id);
@@ -224,6 +227,11 @@ export class GradeRegisterService {
 
     const finalMarks = new Map((sheet?.finalMarks ?? []).map((m: any) => [String(m.studentId), m.score]));
     const items = (sheet?.writtenItems ?? []) as any[];
+    // Typed out of the part's maximum at the time; read against today's.
+    const typedPart = (marks: any[] | undefined, max: number) =>
+      new Map((marks ?? []).map((m: any) => [String(m.studentId), (m.score / m.outOf) * max]));
+    const typedPerformance = typedPart(sheet?.performanceMarks, parts.performance);
+    const typedWritten = typedPart(sheet?.writtenMarks, parts.written);
 
     return students.map((student: any) => {
       const sid = String(student._id);
@@ -243,9 +251,9 @@ export class GradeRegisterService {
       const written = new Tally();
       const tasks = new Tally();
       let electronicFinal: number | null = null;
-      // A paper waiting for the teacher to mark an essay: not a 0, and not
-      // a total yet either.
-      let awaitingReview = false;
+      // Parts with a paper waiting for the teacher to mark an essay: not a 0,
+      // and not a total yet either — unless that part is typed by hand.
+      const awaiting = new Set<string>();
 
       for (const t of present) {
         if (typeof (t as any).quizScore === 'number' && (t as any).quizMaxScore > 0) {
@@ -258,14 +266,14 @@ export class GradeRegisterService {
         // Handed in and waiting on an essay: treated like an exam not yet
         // held — skipped, and the row is not complete until it is marked.
         if (result?.status === 'pending_review') {
-          awaitingReview = true;
+          awaiting.add(part);
           continue;
         }
         const got = typeof result?.achievedGrade === 'number' ? result.achievedGrade : null;
         // A makeup set for her and not closed yet: the exam is not held for
         // her until it is — not a 0, and the row not complete.
         if (got === null && makeupStillOpen(makeups, exam._id, sid, now)) {
-          awaitingReview = true;
+          awaiting.add(part);
           continue;
         }
         const closed = new Date(exam.endDate).getTime() < now;
@@ -293,12 +301,12 @@ export class GradeRegisterService {
         }
       }
 
-      let performance: number | null = null;
+      let calculatedPerformance: number | null = null;
       if (participationRate !== null || tasks.rate !== null) {
         const split = tasks.rate !== null ? PERFORMANCE_SPLIT.withTasks : PERFORMANCE_SPLIT.withoutTasks;
         // With tasks but no tracked period, the tracking shares cannot be
         // earned or lost yet; scale the tasks share up rather than read 0.
-        performance =
+        calculatedPerformance =
           participationRate === null
             ? (tasks.rate as number) * parts.performance
             : participationRate * split.participation +
@@ -306,7 +314,10 @@ export class GradeRegisterService {
               (tasks.rate ?? 0) * split.tasks;
       }
 
-      const writtenScore = written.rate === null ? null : written.rate * parts.written;
+      const performance = typedPerformance.get(sid) ?? calculatedPerformance;
+
+      const calculatedWritten = written.rate === null ? null : written.rate * parts.written;
+      const writtenScore = typedWritten.get(sid) ?? calculatedWritten;
 
       let finalScore: number | null = null;
       let finalSource: 'manual' | 'electronic' | null = null;
@@ -320,8 +331,13 @@ export class GradeRegisterService {
         }
       }
 
+      const settledByHand: Record<string, boolean> = {
+        tasks: typedPerformance.has(sid),
+        written: typedWritten.has(sid),
+        final: finalMarks.has(sid),
+      };
       const complete =
-        !awaitingReview &&
+        [...awaiting].every((part) => settledByHand[part]) &&
         performance !== null && writtenScore !== null && (type === 'continuous' || finalScore !== null);
       const total = complete ? round2((performance as number) + (writtenScore as number) + (finalScore ?? 0)) : null;
 
@@ -330,6 +346,8 @@ export class GradeRegisterService {
         name: student.name,
         performance: {
           score: performance === null ? null : round2(performance),
+          source: typedPerformance.has(sid) ? 'manual' : 'calculated',
+          calculated: calculatedPerformance === null ? null : round2(calculatedPerformance),
           participationRate: pct(participationRate),
           homeworkRate: pct(homeworkRate),
           tasksRate: pct(tasks.rate),
@@ -337,6 +355,8 @@ export class GradeRegisterService {
         },
         written: {
           score: writtenScore === null ? null : round2(writtenScore),
+          source: typedWritten.has(sid) ? 'manual' : 'calculated',
+          calculated: calculatedWritten === null ? null : round2(calculatedWritten),
           rate: pct(written.rate),
           count: written.count,
           marks: writtenMarks,
@@ -428,11 +448,30 @@ export class GradeRegisterService {
       return [...byStudent.values()];
     };
 
+    /** As merge, keeping what each mark was typed out of. */
+    const mergePart = (marks: any[], updates: { studentId: string; score: number | null }[], max: number) => {
+      const outOf = new Map(marks.map((m: any) => [String(m.studentId), m.outOf]));
+      for (const u of updates) outOf.set(String(u.studentId), max);
+      return merge(marks, updates, max).map((m: any) => ({
+        studentId: m.studentId,
+        score: m.score,
+        outOf: outOf.get(String(m.studentId)),
+      }));
+    };
+
     if (dto.finalMarks?.length) {
       if (type !== 'final_exam') {
         throw new BadRequestException('هذه المادة تقويم مستمر ولا يوجد لها اختبار نهاية فترة');
       }
       sheet.finalMarks = merge(sheet.finalMarks ?? [], dto.finalMarks, MINISTRY_PARTS.final_exam.final);
+    }
+
+    const parts = MINISTRY_PARTS[type];
+    if (dto.performanceMarks?.length) {
+      sheet.performanceMarks = mergePart(sheet.performanceMarks ?? [], dto.performanceMarks, parts.performance);
+    }
+    if (dto.writtenMarks?.length) {
+      sheet.writtenMarks = mergePart(sheet.writtenMarks ?? [], dto.writtenMarks, parts.written);
     }
 
     for (const item of dto.writtenItems ?? []) {
@@ -461,6 +500,8 @@ export class GradeRegisterService {
     }
 
     sheet.markModified('finalMarks');
+    sheet.markModified('performanceMarks');
+    sheet.markModified('writtenMarks');
     sheet.markModified('writtenItems');
     await sheet.save();
     return this.getSheet(dto.classId, dto.subjectOfferingId, user);

@@ -45,7 +45,8 @@ export async function assertGradingSystemMayChange(conn: Connection, schoolId: s
     (await col('GradeRegisterSheet')?.countDocuments({
       schoolId: sid,
       subjectOfferingId: { $in: offeringIds },
-      $or: [{ status: 'approved' }, { 'finalMarks.0': { $exists: true } }, { 'writtenItems.marks.0': { $exists: true } }],
+      $or: [{ status: 'approved' }, { 'finalMarks.0': { $exists: true } },
+        { 'performanceMarks.0': { $exists: true } }, { 'writtenMarks.0': { $exists: true } }, { 'writtenItems.marks.0': { $exists: true } }],
     }));
   // Not the paper quiz marks typed on the daily tracking sheet. Under the
   // flexible system they carry no weight, so switching changes no mark a

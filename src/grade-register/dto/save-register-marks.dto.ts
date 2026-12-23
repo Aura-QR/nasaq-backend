@@ -76,6 +76,24 @@ export class SaveRegisterMarksDto {
   @ApiPropertyOptional({ type: [RegisterMarkDto] })
   finalMarks?: RegisterMarkDto[];
 
+  /** «المهام والمشاركة» typed by hand, out of 40, in place of the calculated part. */
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => RegisterMarkDto)
+  @IsOptional()
+  @ApiPropertyOptional({ type: [RegisterMarkDto] })
+  performanceMarks?: RegisterMarkDto[];
+
+  /** «التقويم التحريري» typed by hand, out of 60 or 20 by the subject's type. */
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => RegisterMarkDto)
+  @IsOptional()
+  @ApiPropertyOptional({ type: [RegisterMarkDto] })
+  writtenMarks?: RegisterMarkDto[];
+
   @IsArray()
   @ArrayMaxSize(30)
   @ValidateNested({ each: true })

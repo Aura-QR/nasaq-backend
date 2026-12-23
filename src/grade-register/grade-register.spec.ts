@@ -253,6 +253,83 @@ describe('annual register (ministry template)', () => {
       .rejects.toBeInstanceOf(ForbiddenException);
   });
 
+  describe('a part typed by hand', () => {
+    const save = (body: any, who: any = teacher, offering = continuous) =>
+      asSchool(() => register.saveMarks({ classId: String(classId), subjectOfferingId: String(offering), ...body }, who));
+    const mark = (id: Types.ObjectId, score: number | null) => [{ studentId: String(id), score }];
+
+    it('wins over the calculated part, leaves daily tracking alone, and gives way when removed', async () => {
+      await saraInMaths();
+      const before = await m.DailyTracking.collection.find({}).toArray();
+
+      const typed: any = await save({ performanceMarks: mark(sara, 38), writtenMarks: mark(sara, 50.5) });
+      expect(rowOf(typed, sara).performance).toMatchObject({ score: 38, source: 'manual', calculated: 25, participationRate: 75 });
+      expect(rowOf(typed, sara).written).toMatchObject({ score: 50.5, source: 'manual', calculated: 43.2 });
+      expect(rowOf(typed, sara).total).toBe(88.5);
+      // Only Sara's: Noura stays as worked out.
+      expect(rowOf(typed, noura).performance).toMatchObject({ score: null, source: 'calculated' });
+      expect(await m.DailyTracking.collection.find({}).toArray()).toEqual(before);
+
+      // A later save that does not mention them (the mobile app's) keeps them.
+      const other: any = await save({ writtenItems: [{ title: 'ورقة', maxScore: 5 }] });
+      expect(rowOf(other, sara).total).toBe(88.5);
+
+      const cleared: any = await save({ performanceMarks: mark(sara, null) });
+      expect(rowOf(cleared, sara).performance).toMatchObject({ score: 25, source: 'calculated' });
+      expect(rowOf(cleared, sara).written.score).toBe(50.5);
+    });
+
+    it('a typed 0 is a mark, not a removal', async () => {
+      await saraInMaths();
+      const sheet: any = await save({ performanceMarks: mark(sara, 0) });
+      expect(rowOf(sheet, sara).performance).toMatchObject({ score: 0, source: 'manual', calculated: 25 });
+      expect(rowOf(sheet, sara).total).toBe(43.2);
+    });
+
+    it('completes a student with nothing recorded, so the register can be approved', async () => {
+      await saraInMaths();
+      await save({ performanceMarks: mark(noura, 30), writtenMarks: mark(noura, 45) });
+      const approved: any = await asSchool(() => register.approve(String(classId), String(continuous), owner));
+      expect(rowOf(approved, noura)).toMatchObject({ total: 75, complete: true });
+      await expect(save({ performanceMarks: mark(noura, 40) })).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('settles a part whose essay is still unmarked, and only that part', async () => {
+      await saraInMaths();
+      const essay = (await m.Exam.collection.insertOne({ subjectOfferingId: continuous, classIds: [classId], examType: 'quiz',
+        grade: 20, endDate: past, schoolId })).insertedId;
+      await m.ExamResult.collection.insertOne({ examId: essay, studentId: sara, startedAt: past, submitted: true,
+        status: 'pending_review', achievedGrade: null });
+      const other: any = await save({ performanceMarks: mark(sara, 38) });
+      expect(rowOf(other, sara).complete).toBe(false);
+      const typed: any = await save({ writtenMarks: mark(sara, 50) });
+      expect(rowOf(typed, sara)).toMatchObject({ complete: true, total: 88 });
+    });
+
+    it('checks the maximum of the subject\'s type, the roll, and who is typing', async () => {
+      await expect(save({ performanceMarks: mark(sara, 41) })).rejects.toThrow('بين 0 و40');
+      await expect(save({ writtenMarks: mark(sara, 61) })).rejects.toThrow('بين 0 و60');
+      await expect(save({ writtenMarks: mark(sara, 21) }, teacher, finalExam)).rejects.toThrow('بين 0 و20');
+      await expect(save({ performanceMarks: mark(new Types.ObjectId(), 1) })).rejects.toThrow('لا تنتمي');
+      await expect(save({ performanceMarks: mark(sara, 1) }, { role: 'TEACHER', userId: String(new Types.ObjectId()) }))
+        .rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('keeps its share when the school changes the subject\'s type', async () => {
+      await save({ writtenMarks: [...mark(sara, 45), ...mark(noura, 30)] });
+      await m.SubjectOffering.collection.updateOne({ _id: continuous }, { $set: { assessmentType: 'final_exam' } });
+      // 45 of 60 is 15 of 20; Noura's is typed again out of 20.
+      const sheet: any = await save({ writtenMarks: mark(noura, 18) });
+      expect(rowOf(sheet, sara).written.score).toBe(15);
+      expect(rowOf(sheet, noura).written.score).toBe(18);
+    });
+
+    it('counts as marks given: the grading system may not change after it', async () => {
+      await save({ performanceMarks: mark(sara, 38) });
+      await expect(asSchool(() => assertGradingSystemMayChange(conn, String(schoolId)))).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
   it('approves only a complete register, freezes it, locks tracking, and reopens', async () => {
     await saraInMaths();
     await expect(asSchool(() => register.approve(String(classId), String(continuous), owner))).rejects.toThrow('غير مكتملة');

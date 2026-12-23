@@ -43,7 +43,7 @@ export class GradeRegisterController {
   @Roles(Role.OWNER, Role.SUPERVISOR, Role.MANAGER, Role.TEACHER, Role.SUPER_ADMIN)
   @CheckAbilities({ action: 'update', subject: 'GradeRegister', roles: ['MANAGER'] })
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Save paper final marks and extra written items' })
+  @ApiOperation({ summary: 'Save typed marks: a part in place of the calculated one, paper finals, extra written items' })
   saveMarks(@Body() dto: SaveRegisterMarksDto, @CurrentUser() user: any) {
     return this.service.saveMarks(dto, user);
   }
