@@ -16,6 +16,7 @@ import { ApiOperation, ApiQuery, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { Role } from '../auth/enums/role.enum';
 import { CheckAbilities } from '../casl/decorators/check-abilities.decorator';
+import { CurrentUser } from '../auth/decorators/current-user.decorator';
 
 @ApiTags('teacher-assignments')
 @Controller('teacher-assignments')
@@ -68,6 +69,7 @@ export class TeacherAssignmentsController {
   })
   @ApiResponse({ status: 200, description: 'Assignments fetched successfully' })
   async findAll(
+    @CurrentUser() user: any,
     @Query('teacherId') teacherId?: string,
     @Query('subjectOfferingId') subjectOfferingId?: string,
     @Query('termId') termId?: string,
@@ -80,6 +82,7 @@ export class TeacherAssignmentsController {
       termId,
       classId,
       academicYearId,
+      currentTermOnly: user?.role === Role.TEACHER,
     });
   }
 

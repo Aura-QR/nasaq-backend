@@ -12,9 +12,11 @@ import {
   Query,
 } from '@nestjs/common';
 import { TermsService } from './terms.service';
+import { TermSetupService } from './term-setup.service';
 import { CreateTermDto } from './dto/create-term.dto';
 import { UpdateTermDto } from './dto/update-term.dto';
 import { CreateTermsBulkDto } from './dto/create-terms-bulk.dto';
+import { PrepareTermDto } from './dto/prepare-term.dto';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { Role } from '../auth/enums/role.enum';
@@ -23,7 +25,10 @@ import { CheckAbilities } from '../casl/decorators/check-abilities.decorator';
 @ApiTags('terms')
 @Controller('terms')
 export class TermsController {
-  constructor(private readonly termsService: TermsService) {}
+  constructor(
+    private readonly termsService: TermsService,
+    private readonly termSetupService: TermSetupService,
+  ) {}
 
   @Roles(Role.OWNER, Role.SUPERVISOR, Role.MANAGER, Role.SUPER_ADMIN)
   @CheckAbilities({ action: 'create', subject: 'AcademicStructure' })
@@ -93,6 +98,34 @@ export class TermsController {
       sourceYearId,
       body?.termOverrides,
     );
+  }
+
+  @Roles(Role.OWNER, Role.SUPERVISOR, Role.MANAGER, Role.SUPER_ADMIN)
+  // It writes subjects, assignments and periods, so it needs what each of
+  // those needs on its own route.
+  @CheckAbilities(
+    { action: 'update', subject: 'AcademicStructure' },
+    { action: 'create', subject: 'Subject' },
+    { action: 'update', subject: 'Teacher' },
+    { action: 'create', subject: 'Lecture' },
+  )
+  @Post(':id/prepare-from/:sourceTermId')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: "Set a term up from another term of the same year (subjects, assignments, timetable)",
+    description:
+      'dryRun defaults to true: the counts are returned and nothing is written ' +
+      'until you send dryRun: false. What the target term already has is kept.',
+  })
+  @ApiResponse({ status: 200, description: 'What was copied, or would be' })
+  @ApiResponse({ status: 400, description: 'Different years, a closed target, or an empty source' })
+  @ApiResponse({ status: 404, description: 'Term not found' })
+  async prepareFrom(
+    @Param('id') id: string,
+    @Param('sourceTermId') sourceTermId: string,
+    @Body() dto: PrepareTermDto,
+  ) {
+    return await this.termSetupService.prepareFrom(id, sourceTermId, dto?.dryRun !== false);
   }
 
   @Get(':id')

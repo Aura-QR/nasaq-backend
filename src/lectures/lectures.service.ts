@@ -1,4 +1,4 @@
-import { currentScope, currentTermFilter, termIdsOfYear, yearTermFilter } from '../terms/current-scope.util';
+import { currentScope, currentTermFilter, pickCurrentTerm, termIdsOfYear, yearTermFilter } from '../terms/current-scope.util';
 import {
   Injectable,
   NotFoundException,
@@ -98,6 +98,11 @@ export class LecturesService {
    * a class, which belongs to one year already. Otherwise the current year —
    * this used to be every year, so a teacher's lectures mixed last year's
    * classes with this year's.
+   *
+   * Within the year, its current term: a timetable is one term's week, and
+   * once term two is set up beside term one, both together show every period
+   * twice. A year whose current term has no timetable yet keeps showing the
+   * one it has.
    */
   private async termScope(termId?: string, classId?: string, academicYearId?: string) {
     if (termId) {
@@ -107,8 +112,26 @@ export class LecturesService {
     if (academicYearId) {
       return { termId: { $in: await termIdsOfYear(this.lectureModel.db, academicYearId) } };
     }
-    if (classId) return {};
-    return yearTermFilter(await currentScope(this.lectureModel.db));
+    if (classId) return this.classTermFilter(classId);
+    const scope = await currentScope(this.lectureModel.db);
+    if (scope.termId && (await this.lectureModel.exists({ termId: scope.termId }))) {
+      return { termId: scope.termId };
+    }
+    return yearTermFilter(scope);
+  }
+
+  /** The current term of the class's own year, when the class has periods in it. */
+  private async classTermFilter(classId: string): Promise<Record<string, any>> {
+    const classOid = new mongoose.Types.ObjectId(classId);
+    const terms: any[] = await this.lectureModel.distinct('termId', { classId: classOid });
+    if (terms.length <= 1) return {};
+    const rows = await this.termModel
+      .find({ _id: { $in: terms } })
+      .select('_id status startDate endDate order')
+      .lean()
+      .exec();
+    const current = pickCurrentTerm(rows);
+    return current ? { termId: current._id } : {};
   }
 
   async findAll(

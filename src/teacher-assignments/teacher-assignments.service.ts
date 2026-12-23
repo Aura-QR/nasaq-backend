@@ -1,4 +1,4 @@
-import { scopedOfferingIds } from '../terms/current-scope.util';
+import { currentScope, offeringIdsOfTermIds, scopedOfferingIds } from '../terms/current-scope.util';
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
@@ -246,6 +246,8 @@ export class TeacherAssignmentsService {
       termId?: string;
       classId?: string;
       academicYearId?: string;
+      /** A teacher's own forms: the current term's subjects, not the year's. */
+      currentTermOnly?: boolean;
     } = {},
   ) {
     const query: any = {};
@@ -259,6 +261,16 @@ export class TeacherAssignmentsService {
       query.subjectOfferingId = {
         $in: await scopedOfferingIds(this.teacherAssignmentModel.db, filters.academicYearId),
       };
+    }
+    // Once term two is set up beside term one, the year holds each of her
+    // subjects twice, and an exam set on the other term's row is lost to this
+    // one. A term with no assignments yet keeps the year's.
+    if (filters.currentTermOnly && !filters.termId && !filters.subjectOfferingId && !filters.academicYearId) {
+      const { termId } = await currentScope(this.teacherAssignmentModel.db);
+      const inTerm = termId ? await offeringIdsOfTermIds(this.teacherAssignmentModel.db, [termId]) : [];
+      if (inTerm.length && (await this.teacherAssignmentModel.exists({ subjectOfferingId: { $in: inTerm } }))) {
+        query.subjectOfferingId = { $in: inTerm };
+      }
     }
     if (filters.teacherId) {
       query.teacherId = new mongoose.Types.ObjectId(filters.teacherId);
