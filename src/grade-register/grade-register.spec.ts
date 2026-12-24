@@ -228,10 +228,13 @@ describe('annual register (ministry template)', () => {
     // Written 72% of 20.
     expect(row.written.score).toBe(14.4);
     // 45 of 50 = 90% of 40.
-    expect(row.final).toEqual({ score: 36, source: 'electronic' });
+    expect(row.final).toEqual({ score: 36, source: 'electronic', typedBy: null });
     expect(row.total).toBe(76.15);
-    // Noura's paper mark replaces her electronic one.
-    expect(rowOf(sheet, noura).final).toEqual({ score: 30, source: 'manual' });
+    // Noura's paper mark replaces her electronic one. The teacher's token
+    // carries no name, so only her role shows.
+    expect(rowOf(sheet, noura).final).toEqual({
+      score: 30, source: 'manual', typedBy: { name: '', role: 'TEACHER', at: expect.any(Date) },
+    });
   });
 
   it('adds a teacher\'s own written item, and checks every typed mark', async () => {
@@ -327,6 +330,188 @@ describe('annual register (ministry template)', () => {
     it('counts as marks given: the grading system may not change after it', async () => {
       await save({ performanceMarks: mark(sara, 38) });
       await expect(asSchool(() => assertGradingSystemMayChange(conn, String(schoolId)))).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  describe('who typed a mark, and when', () => {
+    const hind = { ...teacher, name: 'هند المعلمة' };
+    const save = (body: any, who: any, offering = continuous) =>
+      asSchool(() => register.saveMarks({ classId: String(classId), subjectOfferingId: String(offering), ...body }, who));
+    const read = (offering = continuous) =>
+      asSchool(() => register.getSheet(String(classId), String(offering), owner));
+    const mark = (id: Types.ObjectId, score: number | null) => [{ studentId: String(id), score }];
+    const by = (who: any) => ({ name: who.name ?? '', role: who.role, at: expect.any(Date) });
+    // So that a mark stamped again shows a later time.
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
+    const stored = (offering = continuous) =>
+      m.GradeRegisterSheet.collection.findOne({ classId, subjectOfferingId: offering });
+
+    it('returns the name, role and time of whoever typed a part, and stores who she is', async () => {
+      await saraInMaths();
+      const before = Date.now();
+      const sheet: any = await save({ performanceMarks: mark(sara, 32), writtenMarks: mark(sara, 50) }, hind);
+      const row = rowOf(sheet, sara);
+
+      expect(row.performance).toMatchObject({ score: 32, source: 'manual', calculated: 25, typedBy: by(hind) });
+      expect(row.written).toMatchObject({ score: 50, source: 'manual', calculated: 43.2, typedBy: by(hind) });
+      // One time for the whole save, and no user id handed out.
+      expect(+row.performance.typedBy.at).toBeGreaterThanOrEqual(before);
+      expect(row.written.typedBy.at).toEqual(row.performance.typedBy.at);
+      expect(Object.keys(row.performance.typedBy).sort()).toEqual(['at', 'name', 'role']);
+      // Calculated parts have no author; a continuous subject still has no final.
+      expect(rowOf(sheet, noura).performance).toMatchObject({ source: 'calculated', typedBy: null });
+      expect(rowOf(sheet, noura).written).toMatchObject({ source: 'calculated', typedBy: null });
+      expect(row.final).toBeNull();
+
+      const doc: any = await stored();
+      expect(doc.performanceMarks[0]).toMatchObject({ typedByName: 'هند المعلمة', typedByRole: 'TEACHER', outOf: 40 });
+      expect(String(doc.performanceMarks[0].typedBy)).toBe(String(teacherId));
+
+      const fin: any = await save({ finalMarks: mark(sara, 36) }, hind, finalExam);
+      expect(rowOf(fin, sara).final).toEqual({ score: 36, source: 'manual', typedBy: by(hind) });
+      expect(rowOf(fin, noura).final).toEqual({ score: null, source: null, typedBy: null });
+    });
+
+    it('saving one student keeps every other student\'s author and time', async () => {
+      await save({
+        performanceMarks: [...mark(sara, 30), ...mark(noura, 20)],
+        writtenMarks: [...mark(sara, 40), ...mark(noura, 30)],
+      }, hind);
+      await save({ finalMarks: [...mark(sara, 30), ...mark(noura, 20)] }, hind, finalExam);
+      const first: any = await read();
+      const firstFinal: any = await read(finalExam);
+      await tick();
+
+      const later: any = await save({ performanceMarks: mark(sara, 31), writtenMarks: mark(sara, 41) }, owner);
+      const laterFinal: any = await save({ finalMarks: mark(sara, 31) }, owner, finalExam);
+
+      for (const part of ['performance', 'written']) {
+        expect(rowOf(later, noura)[part].typedBy).toEqual(by(hind));
+        expect(rowOf(later, noura)[part].typedBy).toEqual(rowOf(first, noura)[part].typedBy);
+        expect(rowOf(later, sara)[part].typedBy).toEqual(by(owner));
+      }
+      expect(rowOf(laterFinal, noura).final.typedBy).toEqual(rowOf(firstFinal, noura).final.typedBy);
+      expect(rowOf(laterFinal, noura).final.typedBy.name).toBe('هند المعلمة');
+      expect(rowOf(laterFinal, sara).final.typedBy).toEqual(by(owner));
+
+      // A save that touches only a written item leaves every author alone.
+      const items: any = await save({ writtenItems: [{ title: 'ورقة', maxScore: 5 }] }, owner);
+      expect(rowOf(items, noura).performance.typedBy).toEqual(rowOf(first, noura).performance.typedBy);
+      expect(rowOf(items, sara).written.typedBy).toEqual(rowOf(later, sara).written.typedBy);
+    });
+
+    it('the owner changing a teacher\'s mark becomes its author, at a later time', async () => {
+      const first: any = await save({ performanceMarks: mark(sara, 30) }, hind);
+      await tick();
+      const changed: any = await save({ performanceMarks: mark(sara, 35) }, owner);
+      const was = rowOf(first, sara).performance.typedBy;
+      const now = rowOf(changed, sara).performance.typedBy;
+      expect(now).toEqual(by(owner));
+      expect(+now.at).toBeGreaterThan(+was.at);
+    });
+
+    it('a mark sent again unchanged keeps its author and time, whoever sends it', async () => {
+      await save({ finalMarks: mark(sara, 30) }, hind, finalExam);
+      const first: any = await save({ performanceMarks: mark(sara, 30), writtenMarks: mark(sara, 15) }, hind);
+      const firstFinal: any = await read(finalExam);
+      await tick();
+
+      const again: any = await save({ performanceMarks: mark(sara, 30), writtenMarks: mark(sara, 15) }, owner);
+      const againFinal: any = await save({ finalMarks: mark(sara, 30) }, owner, finalExam);
+      expect(rowOf(again, sara).performance.typedBy).toEqual(rowOf(first, sara).performance.typedBy);
+      expect(rowOf(again, sara).written.typedBy).toEqual(rowOf(first, sara).written.typedBy);
+      expect(rowOf(againFinal, sara).final.typedBy).toEqual(rowOf(firstFinal, sara).final.typedBy);
+      expect(rowOf(again, sara).performance.typedBy.name).toBe('هند المعلمة');
+
+      // The same score out of another maximum is a different mark: 15 of 60
+      // reads 5 of 20 once the subject is a final-exam one, and 15 typed now
+      // is 15 of 20.
+      await m.SubjectOffering.collection.updateOne({ _id: continuous }, { $set: { assessmentType: 'final_exam' } });
+      const retyped: any = await save({ writtenMarks: mark(sara, 15) }, owner);
+      expect(rowOf(retyped, sara).written).toMatchObject({ score: 15, typedBy: by(owner) });
+    });
+
+    it('a mark from before authors were kept has none, until it is sent again', async () => {
+      await m.GradeRegisterSheet.collection.insertOne({
+        classId, subjectOfferingId: continuous, schoolId, status: 'draft', finalMarks: [], writtenItems: [],
+        performanceMarks: [{ studentId: sara, score: 30, outOf: 40 }, { studentId: noura, score: 20, outOf: 40 }],
+        writtenMarks: [{ studentId: sara, score: 45, outOf: 60 }],
+      });
+      const old: any = await read();
+      expect(rowOf(old, sara).performance).toMatchObject({ score: 30, source: 'manual', typedBy: null });
+      expect(rowOf(old, sara).written).toMatchObject({ score: 45, source: 'manual', typedBy: null });
+
+      const sent: any = await save({ performanceMarks: mark(sara, 30) }, hind);
+      expect(rowOf(sent, sara).performance.typedBy).toEqual(by(hind));
+      // Not sent: still no author, and none made up for them.
+      expect(rowOf(sent, noura).performance).toMatchObject({ score: 20, source: 'manual', typedBy: null });
+      expect(rowOf(sent, sara).written).toMatchObject({ score: 45, typedBy: null });
+      const doc: any = await stored();
+      const nouras = doc.performanceMarks.find((x: any) => String(x.studentId) === String(noura));
+      expect(nouras.typedAt ?? null).toBeNull();
+      expect(nouras.typedByName ?? '').toBe('');
+    });
+
+    it('removing a mark removes its author with it', async () => {
+      await saraInMaths();
+      await save({ performanceMarks: mark(sara, 30), writtenMarks: mark(sara, 45) }, hind);
+      await save({ finalMarks: mark(sara, 30) }, hind, finalExam);
+
+      const cleared: any = await save({ performanceMarks: mark(sara, null), writtenMarks: mark(sara, null) }, owner);
+      expect(rowOf(cleared, sara).performance).toMatchObject({ score: 25, source: 'calculated', typedBy: null });
+      expect(rowOf(cleared, sara).written).toMatchObject({ score: 43.2, source: 'calculated', typedBy: null });
+      const clearedFinal: any = await save({ finalMarks: mark(sara, null) }, owner, finalExam);
+      expect(rowOf(clearedFinal, sara).final).toEqual({ score: null, source: null, typedBy: null });
+
+      // Typed again, it is a new mark with a new author.
+      const retyped: any = await save({ performanceMarks: mark(sara, 30) }, owner);
+      expect(rowOf(retyped, sara).performance.typedBy).toEqual(by(owner));
+    });
+
+    it('an approved register keeps the authors, and the student never sees them', async () => {
+      await saraInMaths();
+      await save({ performanceMarks: mark(noura, 30), writtenMarks: mark(noura, 45) }, hind);
+      await asSchool(() => register.approve(String(classId), String(continuous), owner));
+
+      const frozen: any = await read();
+      expect(frozen.data.status).toBe('approved');
+      expect(rowOf(frozen, noura).performance.typedBy).toEqual(by(hind));
+      expect(rowOf(frozen, noura).written.typedBy).toEqual(by(hind));
+      expect(rowOf(frozen, sara).performance.typedBy).toBeNull();
+      // Read from the frozen rows, not worked out again.
+      const doc: any = await stored();
+      const snap = doc.snapshot.find((r: any) => r.studentId === String(noura));
+      expect(snap.performance.typedBy).toMatchObject({ name: 'هند المعلمة', role: 'TEACHER' });
+      expect(Object.keys(snap.performance.typedBy).sort()).toEqual(['at', 'name', 'role']);
+
+      const mine: any = await asSchool(() => register.myRegister({ role: 'STUDENT', userId: String(noura) }));
+      const maths = mine.data.subjects.find((s: any) => s.subjectName === 'رياضيات');
+      expect(maths).toMatchObject({ status: 'approved', performance: 30, written: 45, total: 75 });
+      expect(JSON.stringify(mine)).not.toContain('typedBy');
+      expect(JSON.stringify(mine)).not.toContain('هند');
+    });
+
+    it('takes the author from the token, never from the body', async () => {
+      const forged = {
+        typedBy: String(new Types.ObjectId()), typedByName: 'مزوَّر', typedByRole: 'OWNER', typedAt: '2020-01-01T00:00:00.000Z',
+      };
+      const sheet: any = await save({
+        ...forged,
+        performanceMarks: [{ studentId: String(sara), score: 30, ...forged }],
+        writtenItems: [{ title: 'ورقة', maxScore: 5, marks: [{ studentId: String(sara), score: 5, ...forged }] }],
+      }, hind);
+      expect(rowOf(sheet, sara).performance.typedBy).toEqual(by(hind));
+
+      const doc: any = await stored();
+      for (const kept of [doc.performanceMarks[0], doc.writtenItems[0].marks[0]]) {
+        expect(kept).toMatchObject({ typedByName: 'هند المعلمة', typedByRole: 'TEACHER' });
+        expect(String(kept.typedBy)).toBe(String(teacherId));
+        expect(+kept.typedAt).toBeGreaterThan(Date.parse('2020-01-02'));
+      }
+
+      // Sent again unchanged under a forged author: still hers.
+      const again: any = await save({ performanceMarks: [{ studentId: String(sara), score: 30, ...forged }] }, owner);
+      expect(rowOf(again, sara).performance.typedBy).toEqual(rowOf(sheet, sara).performance.typedBy);
     });
   });
 

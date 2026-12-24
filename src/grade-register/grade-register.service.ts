@@ -155,6 +155,7 @@ export class GradeRegisterService {
    * - Final: a typed mark wins; else the electronic final, scaled to 40.
    * - The first two parts may be typed too, and win the same way. The
    *   calculated mark is still returned beside the typed one.
+   * - A typed part says who typed it last and when (`typedBy`).
    */
   private async computeRows(klass: any, offering: any, type: AssessmentType, sheet: any) {
     const classId = oid(klass._id);
@@ -232,6 +233,18 @@ export class GradeRegisterService {
       new Map((marks ?? []).map((m: any) => [String(m.studentId), (m.score / m.outOf) * max]));
     const typedPerformance = typedPart(sheet?.performanceMarks, parts.performance);
     const typedWritten = typedPart(sheet?.writtenMarks, parts.written);
+    // Who typed each mark, for the school's eyes. Null on a mark typed before
+    // authors were kept; the user id is not handed out.
+    const authors = (marks: any[] | undefined) =>
+      new Map(
+        (marks ?? []).map((m: any) => [
+          String(m.studentId),
+          m.typedAt ? { name: m.typedByName ?? '', role: m.typedByRole ?? '', at: m.typedAt } : null,
+        ]),
+      );
+    const finalBy = authors(sheet?.finalMarks);
+    const performanceBy = authors(sheet?.performanceMarks);
+    const writtenBy = authors(sheet?.writtenMarks);
 
     return students.map((student: any) => {
       const sid = String(student._id);
@@ -348,6 +361,7 @@ export class GradeRegisterService {
           score: performance === null ? null : round2(performance),
           source: typedPerformance.has(sid) ? 'manual' : 'calculated',
           calculated: calculatedPerformance === null ? null : round2(calculatedPerformance),
+          typedBy: typedPerformance.has(sid) ? performanceBy.get(sid) ?? null : null,
           participationRate: pct(participationRate),
           homeworkRate: pct(homeworkRate),
           tasksRate: pct(tasks.rate),
@@ -357,13 +371,18 @@ export class GradeRegisterService {
           score: writtenScore === null ? null : round2(writtenScore),
           source: typedWritten.has(sid) ? 'manual' : 'calculated',
           calculated: calculatedWritten === null ? null : round2(calculatedWritten),
+          typedBy: typedWritten.has(sid) ? writtenBy.get(sid) ?? null : null,
           rate: pct(written.rate),
           count: written.count,
           marks: writtenMarks,
         },
         final:
           type === 'final_exam'
-            ? { score: finalScore === null ? null : round2(finalScore), source: finalSource }
+            ? {
+                score: finalScore === null ? null : round2(finalScore),
+                source: finalSource,
+                typedBy: finalSource === 'manual' ? finalBy.get(sid) ?? null : null,
+              }
             : null,
         total,
         complete,
@@ -432,31 +451,46 @@ export class GradeRegisterService {
     const assertRoster = (studentId: string) => {
       if (!roster.has(String(studentId))) throw new BadRequestException('طالبة لا تنتمي إلى هذا الفصل');
     };
-    const merge = (marks: any[], updates: { studentId: string; score: number | null }[], max: number) => {
+    // Who typed it comes from the token alone, never the body; one time for
+    // the whole save.
+    const author = {
+      typedBy: mongoose.Types.ObjectId.isValid(String(user?.userId)) ? oid(user.userId) : null,
+      typedByName: user?.name ?? '',
+      typedByRole: user?.role ?? '',
+      typedAt: new Date(),
+    };
+    /**
+     * Applies the typed scores to one list of marks. A new or changed mark is
+     * stamped with the caller; one sent again unchanged keeps who typed it
+     * and when, unless it was typed before authors were kept. Students not in
+     * the request keep their mark whole, author included.
+     *
+     * `outOf`, for a whole part: what it is out of now, stored on each mark
+     * typed, and a mark typed out of something else counts as changed.
+     */
+    const merge = (
+      marks: any[],
+      updates: { studentId: string; score: number | null }[],
+      max: number,
+      outOf?: number,
+    ) => {
       const byStudent = new Map(marks.map((m: any) => [String(m.studentId), m]));
       for (const u of updates) {
         assertRoster(u.studentId);
+        const sid = String(u.studentId);
         if (u.score === null || u.score === undefined) {
-          byStudent.delete(String(u.studentId));
+          byStudent.delete(sid);
           continue;
         }
         if (u.score < 0 || u.score > max) {
           throw new BadRequestException(`الدرجة يجب أن تكون بين 0 و${max}`);
         }
-        byStudent.set(String(u.studentId), { studentId: oid(u.studentId), score: u.score });
+        const old: any = byStudent.get(sid);
+        const unchanged = old && old.score === u.score && (outOf === undefined || old.outOf === outOf);
+        if (unchanged && old.typedAt) continue;
+        byStudent.set(sid, { studentId: oid(sid), score: u.score, ...(outOf === undefined ? {} : { outOf }), ...author });
       }
       return [...byStudent.values()];
-    };
-
-    /** As merge, keeping what each mark was typed out of. */
-    const mergePart = (marks: any[], updates: { studentId: string; score: number | null }[], max: number) => {
-      const outOf = new Map(marks.map((m: any) => [String(m.studentId), m.outOf]));
-      for (const u of updates) outOf.set(String(u.studentId), max);
-      return merge(marks, updates, max).map((m: any) => ({
-        studentId: m.studentId,
-        score: m.score,
-        outOf: outOf.get(String(m.studentId)),
-      }));
     };
 
     if (dto.finalMarks?.length) {
@@ -468,10 +502,10 @@ export class GradeRegisterService {
 
     const parts = MINISTRY_PARTS[type];
     if (dto.performanceMarks?.length) {
-      sheet.performanceMarks = mergePart(sheet.performanceMarks ?? [], dto.performanceMarks, parts.performance);
+      sheet.performanceMarks = merge(sheet.performanceMarks ?? [], dto.performanceMarks, parts.performance, parts.performance);
     }
     if (dto.writtenMarks?.length) {
-      sheet.writtenMarks = mergePart(sheet.writtenMarks ?? [], dto.writtenMarks, parts.written);
+      sheet.writtenMarks = merge(sheet.writtenMarks ?? [], dto.writtenMarks, parts.written, parts.written);
     }
 
     for (const item of dto.writtenItems ?? []) {

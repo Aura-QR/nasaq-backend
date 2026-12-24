@@ -9,6 +9,19 @@ export class RegisterMark {
 
   @Prop({ type: Number, required: true, min: 0 })
   score: number;
+
+  /** Who typed this score, and when. Null on marks typed before this was recorded. */
+  @Prop({ type: mongoose.Schema.Types.ObjectId, default: null })
+  typedBy: mongoose.Types.ObjectId | null;
+
+  @Prop({ type: String, default: '' })
+  typedByName: string;
+
+  @Prop({ type: String, default: '' })
+  typedByRole: string;
+
+  @Prop({ type: Date, default: null })
+  typedAt: Date | null;
 }
 const RegisterMarkSchema = SchemaFactory.createForClass(RegisterMark);
 
